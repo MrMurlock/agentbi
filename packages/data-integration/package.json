@@ -1,0 +1,29 @@
+{
+  "name": "data-integration",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "db:ops:import": "bun run src/scripts/import-ops-db.ts",
+    "test": "bun test",
+    "test:unit": "bun test src/**/*.test.ts",
+    "test:integration": "bun test src/**/*.integration.test.ts",
+    "build": "bun build src/index.ts --outdir dist --target node",
+    "check-types": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^26.2.0",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^1.5.5-r.4",
+    "chromadb": "^3.5.0",
+    "xlsx": "^0.18.5",
+    "pdf-parse": "^1.1.1",
+    "zod": "^4.4.3"
+  }
+}

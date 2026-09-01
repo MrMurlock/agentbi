@@ -1,0 +1,670 @@
+# KPI Configuration for AgentBIv4
+# This file defines all 15 KPIs organized by subagent domains
+# Version: 1.0.0
+
+version: "1.0.0"
+
+options:
+  defaultDateFormat: "YYYY-MM-DD"
+  defaultTimeZone: "America/Santiago"
+  cache:
+    enabled: true
+    ttl: 300  # 5 minutes cache
+
+subagents:
+  comercial:
+    id: comercial
+    name: Comercial
+    description: Responsable de análisis de comportamiento comercial del negocio
+    responsibility: ¿Cómo se está comportando el negocio comercialmente?
+    kpis:
+      - id: sales_revenue
+        name: Sales Revenue
+        description: Ingresos por ventas en un período, calculados como la suma del total de items de órdenes de venta
+        sqlQuery: |
+          SELECT 
+            DATE(so.created_at) as period,
+            SUM(soi.total) as revenue,
+            COUNT(DISTINCT so.id) as order_count,
+            COUNT(DISTINCT so.customer_id) as customer_count
+          FROM sales_order so
+          INNER JOIN sales_order_item soi ON so.id = soi.sales_order_id
+          WHERE so.status IN ('COMPLETED', 'DELIVERED')
+            AND so.created_at >= :start_date
+            AND so.created_at <= :end_date
+          GROUP BY DATE(so.created_at)
+          ORDER BY period ASC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del período
+        outputFormat: timeSeries
+        visualizationType: line
+        unit: "$"
+        higherIsBetter: true
+        tags: ["revenue", "sales", "commercial"]
+
+      - id: sales_growth
+        name: Sales Growth
+        description: Evolución de ventas respecto a un período comparable, expresado como porcentaje de cambio
+        sqlQuery: |
+          WITH current_period AS (
+            SELECT 
+              SUM(soi.total) as current_revenue
+            FROM sales_order so
+            INNER JOIN sales_order_item soi ON so.id = soi.sales_order_id
+            WHERE so.status IN ('COMPLETED', 'DELIVERED')
+              AND so.created_at >= :current_start_date
+              AND so.created_at <= :current_end_date
+          ),
+          previous_period AS (
+            SELECT 
+              SUM(soi.total) as previous_revenue
+            FROM sales_order so
+            INNER JOIN sales_order_item soi ON so.id = soi.sales_order_id
+            WHERE so.status IN ('COMPLETED', 'DELIVERED')
+              AND so.created_at >= :previous_start_date
+              AND so.created_at <= :previous_end_date
+          )
+          SELECT 
+            cp.current_revenue,
+            pp.previous_revenue,
+            CASE 
+              WHEN pp.previous_revenue > 0 
+              THEN ((cp.current_revenue - pp.previous_revenue) / pp.previous_revenue) * 100 
+              ELSE NULL 
+            END as growth_rate_percentage
+          FROM current_period cp, previous_period pp
+        parameters:
+          - name: current_start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período actual
+          - name: current_end_date
+            type: date
+            required: true
+            description: Fecha de fin del período actual
+          - name: previous_start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período anterior (comparable)
+          - name: previous_end_date
+            type: date
+            required: true
+            description: Fecha de fin del período anterior (comparable)
+        outputFormat: comparison
+        visualizationType: grouped_bar
+        unit: "%"
+        higherIsBetter: true
+        tags: ["growth", "sales", "commercial"]
+
+  rentabilidad:
+    id: rentabilidad
+    name: Rentabilidad
+    description: Responsable de análisis de rentabilidad y márgenes del negocio
+    responsibility: ¿Las ventas están generando suficiente beneficio?
+    kpis:
+      - id: gross_profit
+        name: Gross Profit
+        description: Beneficio bruto generado por las ventas, calculado como ingresos menos costo de bienes vendidos
+        sqlQuery: |
+          SELECT 
+            DATE(so.created_at) as period,
+            SUM(soi.total) as revenue,
+            SUM(soi.quantity * soi.unit_cost) as cogs,
+            SUM(soi.total - (soi.quantity * soi.unit_cost)) as gross_profit
+          FROM sales_order so
+          INNER JOIN sales_order_item soi ON so.id = soi.sales_order_id
+          WHERE so.status IN ('COMPLETED', 'DELIVERED')
+            AND so.created_at >= :start_date
+            AND so.created_at <= :end_date
+          GROUP BY DATE(so.created_at)
+          ORDER BY period ASC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del período
+        outputFormat: timeSeries
+        visualizationType: line
+        unit: "$"
+        higherIsBetter: true
+        relatedKPIs: ["gross_margin", "sales_revenue"]
+        tags: ["profit", "margin", "profitability"]
+
+      - id: gross_margin
+        name: Gross Margin
+        description: Rentabilidad porcentual de las ventas, calculada como (Gross Profit / Revenue) * 100
+        sqlQuery: |
+          SELECT 
+            DATE(so.created_at) as period,
+            SUM(soi.total) as revenue,
+            SUM(soi.quantity * soi.unit_cost) as cogs,
+            SUM(soi.total - (soi.quantity * soi.unit_cost)) as gross_profit,
+            CASE 
+              WHEN SUM(soi.total) > 0 
+              THEN (SUM(soi.total - (soi.quantity * soi.unit_cost)) / SUM(soi.total)) * 100 
+              ELSE NULL 
+            END as gross_margin_percentage
+          FROM sales_order so
+          INNER JOIN sales_order_item soi ON so.id = soi.sales_order_id
+          WHERE so.status IN ('COMPLETED', 'DELIVERED')
+            AND so.created_at >= :start_date
+            AND so.created_at <= :end_date
+          GROUP BY DATE(so.created_at)
+          ORDER BY period ASC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del período
+        outputFormat: timeSeries
+        visualizationType: line
+        unit: "%"
+        higherIsBetter: true
+        relatedKPIs: ["gross_profit", "sales_revenue"]
+        tags: ["margin", "profitability", "commercial"]
+
+  inventario:
+    id: inventario
+    name: Inventario
+    description: Responsable de análisis de gestión de inventario y stock
+    responsibility: ¿Tenemos demasiado, muy poco o el inventario incorrecto?
+    kpis:
+      - id: inventory_level
+        name: Inventory Level
+        description: Existencias actuales valoradas, distribuidas por categoría de producto
+        sqlQuery: |
+          SELECT 
+            c.name as category,
+            p.brand,
+            SUM(s.quantity_on_hand * p.cost) as inventory_value,
+            SUM(s.quantity_on_hand) as total_units,
+            COUNT(DISTINCT p.id) as product_count
+          FROM stock s
+          INNER JOIN product p ON s.product_id = p.id
+          INNER JOIN category c ON p.category_id = c.id
+          WHERE s.quantity_on_hand > 0
+          GROUP BY c.name, p.brand
+          ORDER BY inventory_value DESC
+        parameters: []
+        outputFormat: breakdown
+        visualizationType: stacked_bar
+        unit: "$"
+        higherIsBetter: false
+        tags: ["inventory", "stock", "warehouse"]
+
+      - id: inventory_turnover
+        name: Inventory Turnover
+        description: Velocidad con que se renueva el inventario, calculada como COGS / Average Inventory Cost
+        sqlQuery: |
+          WITH cogs AS (
+            SELECT 
+              SUM(soi.quantity * soi.unit_cost) as total_cogs
+            FROM sales_order so
+            INNER JOIN sales_order_item soi ON so.id = soi.sales_order_id
+            WHERE so.status IN ('COMPLETED', 'DELIVERED')
+              AND so.created_at >= :start_date
+              AND so.created_at <= :end_date
+          ),
+          average_inventory AS (
+            SELECT 
+              AVG(s.quantity_on_hand * p.cost) as avg_inventory_value
+            FROM stock s
+            INNER JOIN product p ON s.product_id = p.id
+          )
+          SELECT 
+            c.total_cogs,
+            a.avg_inventory_value,
+            CASE 
+              WHEN a.avg_inventory_value > 0 
+              THEN c.total_cogs / a.avg_inventory_value 
+              ELSE NULL 
+            END as inventory_turnover_ratio
+          FROM cogs c, average_inventory a
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período para COGS
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del período para COGS
+        outputFormat: value
+        visualizationType: gauge
+        unit: "x"
+        higherIsBetter: true
+        tags: ["inventory", "turnover", "efficiency"]
+
+      - id: stockout_rate
+        name: Stockout Rate
+        description: Frecuencia de falta de disponibilidad, calculada como períodos/productos en stockout / observaciones
+        sqlQuery: |
+          WITH stock_periods AS (
+            SELECT 
+              p.id as product_id,
+              p.name as product_name,
+              c.name as category,
+              DATE(sm.created_at) as period,
+              SUM(CASE WHEN sm.quantity < 0 THEN ABS(sm.quantity) ELSE 0 END) as sold_quantity,
+              SUM(CASE WHEN sm.quantity > 0 THEN sm.quantity ELSE 0 END) as received_quantity
+            FROM stock_movement sm
+            INNER JOIN product p ON sm.product_id = p.id
+            INNER JOIN category c ON p.category_id = c.id
+            WHERE sm.created_at >= :start_date
+              AND sm.created_at <= :end_date
+              AND sm.movement_type IN ('SALE', 'PURCHASE')
+            GROUP BY p.id, p.name, c.name, DATE(sm.created_at)
+          ),
+          stockout_events AS (
+            SELECT 
+              product_id,
+              product_name,
+              category,
+              period,
+              CASE 
+                WHEN received_quantity < sold_quantity THEN 1 
+                ELSE 0 
+              END as is_stockout
+            FROM stock_periods
+          )
+          SELECT 
+            category,
+            product_name,
+            COUNT(*) as total_periods,
+            SUM(is_stockout) as stockout_periods,
+            (SUM(is_stockout) * 100.0 / COUNT(*)) as stockout_rate_percentage
+          FROM stockout_events
+          GROUP BY category, product_name
+          HAVING SUM(is_stockout) > 0
+          ORDER BY stockout_rate_percentage DESC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del análisis
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del análisis
+        outputFormat: ranking
+        visualizationType: bar
+        unit: "%"
+        higherIsBetter: false
+        tags: ["inventory", "stockout", "availability"]
+
+      - id: product_availability
+        name: Product Availability
+        description: Proporción del tiempo en que el producto estuvo disponible para venta
+        sqlQuery: |
+          WITH product_periods AS (
+            SELECT 
+              p.id as product_id,
+              p.name as product_name,
+              c.name as category,
+              DATE(sm.created_at) as period,
+              s.quantity_on_hand as current_stock
+            FROM stock_movement sm
+            INNER JOIN product p ON sm.product_id = p.id
+            INNER JOIN category c ON p.category_id = c.id
+            INNER JOIN stock s ON p.id = s.product_id
+            WHERE sm.created_at >= :start_date
+              AND sm.created_at <= :end_date
+            GROUP BY p.id, p.name, c.name, DATE(sm.created_at), s.quantity_on_hand
+          )
+          SELECT 
+            category,
+            product_name,
+            COUNT(*) as total_periods,
+            SUM(CASE WHEN current_stock > 0 THEN 1 ELSE 0 END) as available_periods,
+            (SUM(CASE WHEN current_stock > 0 THEN 1 ELSE 0 END) * 100.0 / COUNT(*)) as availability_percentage
+          FROM product_periods
+          GROUP BY category, product_name
+          ORDER BY availability_percentage ASC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del análisis
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del análisis
+        outputFormat: ranking
+        visualizationType: bar
+        unit: "%"
+        higherIsBetter: true
+        tags: ["inventory", "availability", "service"]
+
+      - id: slow_moving_inventory
+        name: Slow-moving Inventory
+        description: Productos sin movimiento durante un umbral definido, identificados por baja rotación
+        sqlQuery: |
+          WITH product_sales AS (
+            SELECT 
+              p.id as product_id,
+              p.name as product_name,
+              p.brand,
+              c.name as category,
+              s.quantity_on_hand as current_stock,
+              p.cost as unit_cost,
+              SUM(soi.quantity) as total_sold,
+              COUNT(DISTINCT so.id) as order_count
+            FROM product p
+            INNER JOIN category c ON p.category_id = c.id
+            INNER JOIN stock s ON p.id = s.product_id
+            LEFT JOIN sales_order_item soi ON p.id = soi.product_id
+            LEFT JOIN sales_order so ON soi.sales_order_id = so.id 
+              AND so.status IN ('COMPLETED', 'DELIVERED')
+              AND so.created_at >= DATE('now', -:days_threshold || ' days')
+            WHERE s.quantity_on_hand > 0
+            GROUP BY p.id, p.name, p.brand, c.name, s.quantity_on_hand, p.cost
+          )
+          SELECT 
+            category,
+            brand,
+            product_name,
+            current_stock,
+            unit_cost,
+            (current_stock * unit_cost) as inventory_value,
+            COALESCE(total_sold, 0) as total_sold,
+            COALESCE(order_count, 0) as order_count,
+            CASE 
+              WHEN COALESCE(total_sold, 0) = 0 THEN 0
+              ELSE current_stock / NULLIF(total_sold, 0) 
+            END as stock_to_sales_ratio
+          FROM product_sales
+          WHERE COALESCE(total_sold, 0) < :sales_threshold
+            OR (COALESCE(total_sold, 0) = 0 AND current_stock > 0)
+          ORDER BY inventory_value DESC
+        parameters:
+          - name: days_threshold
+            type: number
+            required: false
+            default: 90
+            description: Días para considerar como umbral de movimiento lento
+          - name: sales_threshold
+            type: number
+            required: false
+            default: 10
+            description: Umbral mínimo de ventas para no considerar slow-moving
+        outputFormat: table
+        visualizationType: table
+        unit: "$"
+        higherIsBetter: false
+        tags: ["inventory", "slow-moving", "optimization"]
+
+  abastecimiento:
+    id: abastecimiento
+    name: Abastecimiento
+    description: Responsable de análisis de compras y proveedores
+    responsibility: ¿Estamos comprando eficientemente?
+    kpis:
+      - id: purchase_cost_growth
+        name: Purchase Cost Growth
+        description: Evolución de los costos de adquisición de materiales y productos
+        sqlQuery: |
+          WITH current_period AS (
+            SELECT 
+              AVG(poi.unit_cost) as avg_unit_cost,
+              SUM(poi.subtotal) as total_purchase_cost
+            FROM purchase_order po
+            INNER JOIN purchase_order_item poi ON po.id = poi.purchase_order_id
+            WHERE po.status IN ('RECEIVED', 'PARTIALLY_RECEIVED')
+              AND po.received_at >= :current_start_date
+              AND po.received_at <= :current_end_date
+          ),
+          previous_period AS (
+            SELECT 
+              AVG(poi.unit_cost) as avg_unit_cost,
+              SUM(poi.subtotal) as total_purchase_cost
+            FROM purchase_order po
+            INNER JOIN purchase_order_item poi ON po.id = poi.purchase_order_id
+            WHERE po.status IN ('RECEIVED', 'PARTIALLY_RECEIVED')
+              AND po.received_at >= :previous_start_date
+              AND po.received_at <= :previous_end_date
+          )
+          SELECT 
+            cp.avg_unit_cost as current_avg_cost,
+            pp.avg_unit_cost as previous_avg_cost,
+            cp.total_purchase_cost as current_total_cost,
+            pp.total_purchase_cost as previous_total_cost,
+            CASE 
+              WHEN pp.avg_unit_cost > 0 
+              THEN ((cp.avg_unit_cost - pp.avg_unit_cost) / pp.avg_unit_cost) * 100 
+              ELSE NULL 
+            END as cost_growth_percentage
+          FROM current_period cp, previous_period pp
+        parameters:
+          - name: current_start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período actual
+          - name: current_end_date
+            type: date
+            required: true
+            description: Fecha de fin del período actual
+          - name: previous_start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período anterior
+          - name: previous_end_date
+            type: date
+            required: true
+            description: Fecha de fin del período anterior
+        outputFormat: comparison
+        visualizationType: grouped_bar
+        unit: "%"
+        higherIsBetter: false
+        tags: ["purchasing", "cost", "suppliers"]
+
+      - id: supplier_lead_time
+        name: Supplier Lead Time
+        description: Tiempo promedio de abastecimiento por proveedor, medido desde la orden hasta la recepción
+        sqlQuery: |
+          SELECT 
+            s.id as supplier_id,
+            s.name as supplier_name,
+            COUNT(po.id) as order_count,
+            AVG(JULIANDAY(po.received_at) - JULIANDAY(po.ordered_at)) as avg_lead_time_days,
+            MIN(JULIANDAY(po.received_at) - JULIANDAY(po.ordered_at)) as min_lead_time_days,
+            MAX(JULIANDAY(po.received_at) - JULIANDAY(po.ordered_at)) as max_lead_time_days
+          FROM supplier s
+          INNER JOIN purchase_order po ON s.id = po.supplier_id
+          WHERE po.status IN ('RECEIVED', 'PARTIALLY_RECEIVED')
+            AND po.ordered_at >= :start_date
+            AND po.received_at <= :end_date
+            AND po.received_at IS NOT NULL
+          GROUP BY s.id, s.name
+          ORDER BY avg_lead_time_days DESC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del análisis
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del análisis
+        outputFormat: ranking
+        visualizationType: bar
+        unit: "days"
+        higherIsBetter: false
+        tags: ["purchasing", "suppliers", "lead-time"]
+
+  fulfillment:
+    id: fulfillment
+    name: Fulfillment
+    description: Responsable de análisis de procesamiento de órdenes y cumplimiento
+    responsibility: ¿Qué tan bien estamos procesando las órdenes?
+    kpis:
+      - id: cancellation_rate
+        name: Cancellation Rate
+        description: Incidencia de cancelaciones de órdenes de venta
+        sqlQuery: |
+          SELECT 
+            DATE(so.created_at) as period,
+            COUNT(*) as total_orders,
+            SUM(CASE WHEN so.status = 'CANCELLED' THEN 1 ELSE 0 END) as cancelled_orders,
+            (SUM(CASE WHEN so.status = 'CANCELLED' THEN 1 ELSE 0 END) * 100.0 / COUNT(*)) as cancellation_rate_percentage
+          FROM sales_order so
+          WHERE so.created_at >= :start_date
+            AND so.created_at <= :end_date
+          GROUP BY DATE(so.created_at)
+          ORDER BY period ASC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del período
+        outputFormat: timeSeries
+        visualizationType: line
+        unit: "%"
+        higherIsBetter: false
+        tags: ["fulfillment", "cancellations", "operations"]
+
+      - id: fulfillment_time
+        name: Fulfillment Time
+        description: Tiempo promedio desde la creación de la orden hasta el despacho, con distribución
+        sqlQuery: |
+          SELECT 
+            so.channel,
+            COUNT(*) as order_count,
+            AVG(JULIANDAY(sh.shipped_at) - JULIANDAY(so.created_at)) as avg_fulfillment_days,
+            MIN(JULIANDAY(sh.shipped_at) - JULIANDAY(so.created_at)) as min_fulfillment_days,
+            MAX(JULIANDAY(sh.shipped_at) - JULIANDAY(so.created_at)) as max_fulfillment_days,
+            JULIANDAY(sh.shipped_at) - JULIANDAY(so.created_at) as fulfillment_days
+          FROM sales_order so
+          INNER JOIN shipment sh ON so.id = sh.sales_order_id
+          WHERE so.status IN ('SHIPPED', 'DELIVERED', 'COMPLETED')
+            AND sh.shipped_at IS NOT NULL
+            AND so.created_at >= :start_date
+            AND so.created_at <= :end_date
+          GROUP BY so.channel, JULIANDAY(sh.shipped_at) - JULIANDAY(so.created_at)
+          ORDER BY so.channel, fulfillment_days
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del período
+        outputFormat: distribution
+        visualizationType: histogram
+        unit: "days"
+        higherIsBetter: false
+        tags: ["fulfillment", "shipping", "performance"]
+
+  devoluciones:
+    id: devoluciones
+    name: Devoluciones
+    description: Responsable de análisis de devoluciones y problemas post-venta
+    responsibility: ¿Qué problemas están apareciendo después de la venta?
+    kpis:
+      - id: return_rate
+        name: Return Rate
+        description: Incidencia de devoluciones calculada como unidades devueltas / unidades vendidas
+        sqlQuery: |
+          WITH sales_data AS (
+            SELECT 
+              DATE(so.created_at) as period,
+              SUM(soi.quantity) as units_sold
+            FROM sales_order so
+            INNER JOIN sales_order_item soi ON so.id = soi.sales_order_id
+            WHERE so.status IN ('COMPLETED', 'DELIVERED')
+              AND so.created_at >= :start_date
+              AND so.created_at <= :end_date
+            GROUP BY DATE(so.created_at)
+          ),
+          returns_data AS (
+            SELECT 
+              DATE(ro.created_at) as period,
+              SUM(ri.quantity) as units_returned
+            FROM return_order ro
+            INNER JOIN return_item ri ON ro.id = ri.return_order_id
+            WHERE ro.status IN ('COMPLETED', 'RECEIVED')
+              AND ro.created_at >= :start_date
+              AND ro.created_at <= :end_date
+            GROUP BY DATE(ro.created_at)
+          )
+          SELECT 
+            COALESCE(s.period, r.period) as period,
+            COALESCE(s.units_sold, 0) as units_sold,
+            COALESCE(r.units_returned, 0) as units_returned,
+            CASE 
+              WHEN COALESCE(s.units_sold, 0) > 0 
+              THEN (COALESCE(r.units_returned, 0) * 100.0 / COALESCE(s.units_sold, 0)) 
+              ELSE NULL 
+            END as return_rate_percentage
+          FROM sales_data s
+          FULL OUTER JOIN returns_data r ON s.period = r.period
+          ORDER BY period ASC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del período
+        outputFormat: timeSeries
+        visualizationType: line
+        unit: "%"
+        higherIsBetter: false
+        tags: ["returns", "quality", "post-sales"]
+
+      - id: defective_return_rate
+        name: Defective Return Rate
+        description: Proporción de devoluciones por productos defectuosos sobre el total de devoluciones
+        sqlQuery: |
+          SELECT 
+            c.name as category,
+            p.name as product_name,
+            COUNT(*) as total_returns,
+            SUM(CASE WHEN ri.condition = 'DEFECTIVE' THEN 1 ELSE 0 END) as defective_returns,
+            (SUM(CASE WHEN ri.condition = 'DEFECTIVE' THEN 1 ELSE 0 END) * 100.0 / COUNT(*)) as defective_return_percentage
+          FROM return_order ro
+          INNER JOIN return_item ri ON ro.id = ri.return_order_id
+          INNER JOIN product p ON ri.product_id = p.id
+          INNER JOIN category c ON p.category_id = c.id
+          WHERE ro.status IN ('COMPLETED', 'RECEIVED')
+            AND ro.created_at >= :start_date
+            AND ro.created_at <= :end_date
+          GROUP BY c.name, p.name
+          HAVING COUNT(*) > 0
+          ORDER BY defective_return_percentage DESC
+        parameters:
+          - name: start_date
+            type: date
+            required: true
+            description: Fecha de inicio del período
+          - name: end_date
+            type: date
+            required: true
+            description: Fecha de fin del período
+        outputFormat: ranking
+        visualizationType: bar
+        unit: "%"
+        higherIsBetter: false
+        tags: ["returns", "defective", "quality"]
