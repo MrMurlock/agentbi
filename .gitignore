@@ -35,5 +35,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # turbo
 .turbo
-
-docs
+# runtime databases
+apps/server/data/
+packages/data-integration/data/

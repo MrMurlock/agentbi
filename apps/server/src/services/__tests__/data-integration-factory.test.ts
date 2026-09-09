@@ -21,7 +21,7 @@ describe("DataIntegrationFactory", () => {
 
 	it("should throw error when getting instance before creation", () => {
 		expect(() => DataIntegrationFactory.getInstance()).toThrow(
-			"DataIntegrationService not initialized",
+			"DataIntegration not initialized",
 		);
 	});
 

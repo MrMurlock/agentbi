@@ -1,38 +1,38 @@
 {
-    "name": "agentbi",
-    "workspaces": [
-        "apps/*",
-        "packages/*"
-    ],
-    "scripts": {
-        "dev": "turbo dev",
-        "build": "turbo build",
-        "lint": "turbo lint",
-        "test": "turbo test",
-        "clean": "turbo clean && rm -rf .turbo node_modules",
-        "format": "biome format --write .",
-        "format:check": "biome format .",
-        "check-types": "turbo check-types",
-        "infra:start": "docker compose up -d",
-        "infra:stop": "docker compose stop",
-        "infra:down": "docker compose down",
-        "infra:reset": "docker compose down -v && docker compose up -d",
-        "db:generate": "bun --filter=server run db:generate",
-        "db:push": "bun --filter=server run db:push",
-        "db:pull": "bun --filter=server run db:pull",
-        "db:ops:import": "bun --filter=data-integration run db:ops:import"
-    },
-    "packageManager": "bun@1.3.10",
-    "devDependencies": {
-        "@biomejs/biome": "^2.4.10",
+	"name": "agentbi",
+	"workspaces": [
+		"apps/*",
+		"packages/*"
+	],
+	"scripts": {
+		"dev": "turbo dev",
+		"build": "turbo build",
+		"lint": "turbo lint",
+		"test": "turbo test",
+		"clean": "turbo clean && rm -rf .turbo node_modules",
+		"format": "biome format --write .",
+		"format:check": "biome format .",
+		"check-types": "turbo check-types",
+		"infra:start": "docker compose up -d",
+		"infra:stop": "docker compose stop",
+		"infra:down": "docker compose down",
+		"infra:reset": "docker compose down -v && docker compose up -d",
+		"db:generate": "bun --filter=server run db:generate",
+		"db:push": "bun --filter=server run db:push",
+		"db:pull": "bun --filter=server run db:pull",
+		"db:ops:import": "bun --filter=server run db:ops:import"
+	},
+	"packageManager": "bun@1.3.10",
+	"devDependencies": {
+		"@biomejs/biome": "^2.4.10",
 		"@types/bun": "latest",
 		"dotenv-cli": "^11.0.0",
 		"turbo": "^2.8.10"
-    },
-    "dependencies": {
+	},
+	"dependencies": {
 		"server": "workspace:*"
-    },
-    "peerDependencies": {
-        "typescript": "^5"
-    }
+	},
+	"peerDependencies": {
+		"typescript": "^5"
+	}
 }

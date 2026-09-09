@@ -1,13 +1,42 @@
 /**
  * Test Data Importer
- * 
+ *
  * TESTING ONLY - Utility for importing test data scenarios.
  * This should NEVER be used in production startup or normal operations.
  * Data import should be handled through future API endpoints.
+ *
+ * The operational-DB import lives here (server-side composition) since the
+ * data-integration package knows nothing about app-specific datasets: it runs
+ * the schema script, then ingests each sheet of the XLSX export as a durable
+ * base reference whose id is the table name.
  */
 
 import { ServiceContext } from "./service-context";
-import type { DatasetReference } from "data-integration";
+import type { DataReference } from "data-integration";
+
+const DEFAULT_SCHEMA_PATH = "./data_example/schema.sql";
+const DEFAULT_EXCEL_PATH = "./data_example/ops_db_export.xlsx";
+
+/**
+ * The operational schema is written in SQLite dialect ("adapted from PostgreSQL
+ * for SQLite compatibility"). The data-integration layer is analytical, so the
+ * composition strips OLTP-only artifacts and keeps schema only — the XLSX export
+ * carries the full data with explicit ids.
+ */
+function translateSqliteSchemaToDuckdb(script: string): string {
+	let out = script.replaceAll(/ AUTOINCREMENT/gi, "");
+	out = out.replaceAll(/\s*ON (DELETE|UPDATE)\s+(RESTRICT|CASCADE|SET NULL|SET DEFAULT|NO ACTION)/gi, "");
+	out = out.replaceAll(
+		/\s*CONSTRAINT\s+\w+\s*FOREIGN KEY[\s\S]*?REFERENCES\s+\w+\s*\([^)]*\)(\s*ON (DELETE|UPDATE)\s+\w+(\s+\w+)*)*/gi,
+		"",
+	);
+	out = out.replaceAll(/DEFAULT\s*\(datetime\('now'\)\)/gi, "DEFAULT current_timestamp");
+	out = out.replaceAll(/CREATE\s+INDEX[\s\S]*?;/gi, "");
+	out = out.replaceAll(/INSERT\s+INTO[\s\S]*?;/gi, "");
+	out = out.replaceAll(/,(\s*,)+/g, ",");
+	out = out.replaceAll(/,\s*\)/g, "\n)");
+	return out;
+}
 
 /**
  * Utility class for importing test data
@@ -15,18 +44,18 @@ import type { DatasetReference } from "data-integration";
  */
 export class TestDataImporter {
 	/**
-	 * Import operational database for testing
-	 * This loads the schema and data from the operational database files
-	 * 
-	 * @param schemaPath Path to schema SQL file
-	 * @param excelPath Path to Excel data file
-	 * @returns Dataset references for imported tables
-	 * @throws Error if services not initialized or import fails
+	 * Import operational database for testing.
+	 * Loads the schema SQL, then ingests each sheet of the XLSX export as a
+	 * durable base reference (id = table name). Re-running overwrites id-stably.
+	 *
+	 * @param schemaPath Path to schema SQL file (defaults to data_example)
+	 * @param excelPath Path to Excel data file (defaults to data_example)
+	 * @returns Dataset references for imported tables, keyed by table name
 	 */
 	static async importOperationalDatabase(
-		schemaPath: string,
-		excelPath: string,
-	): Promise<Record<string, DatasetReference>> {
+		schemaPath: string = DEFAULT_SCHEMA_PATH,
+		excelPath: string = DEFAULT_EXCEL_PATH,
+	): Promise<Record<string, DataReference>> {
 		if (!ServiceContext.isInitialized()) {
 			throw new Error(
 				"ServiceContext not initialized. Call initialize() before importing test data.",
@@ -35,27 +64,37 @@ export class TestDataImporter {
 
 		try {
 			const service = ServiceContext.getDataIntegration();
-			const results = await service.importOperationalDatabase(
-				schemaPath,
-				excelPath,
-				"test_operational",
-			);
+			const schemaScript = await Bun.file(schemaPath).text();
+			await service.executeScript(translateSqliteSchemaToDuckdb(schemaScript));
+
+			const XLSX = await import("xlsx");
+			const buffer = await Bun.file(excelPath).arrayBuffer();
+			const workbook = XLSX.read(buffer, { type: "array" });
+
+			const results: Record<string, DataReference> = {};
+			for (const sheetName of workbook.SheetNames) {
+				const table = sheetName.toLowerCase();
+				const reference = await service.ingest(
+					{ type: "xlsx", path: excelPath, sheet: sheetName },
+					{ id: table, targetTable: table, tag: "test_operational" },
+				);
+				results[table] = reference;
+			}
 
 			console.log(
 				`Test data imported successfully. Tables: ${Object.keys(results).join(", ")}`,
 			);
 			return results;
 		} catch (error) {
-			throw new Error(`Test data import failed: ${error}`);
+			throw new Error(`Test data import failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
 	/**
-	 * Clear all test data from the database
-	 * This drops all tables and resets the database to empty state
-	 * 
+	 * Clear all test data from the database.
+	 * Purges every reference and base table, then reinitializes a clean service.
+	 *
 	 * WARNING: This will delete ALL data in the database
-	 * @throws Error if services not initialized or cleanup fails
 	 */
 	static async clearTestData(): Promise<void> {
 		if (!ServiceContext.isInitialized()) {
@@ -65,22 +104,17 @@ export class TestDataImporter {
 		}
 
 		try {
-			// Use a simpler approach - just reset the service context
-			// This will close the database and clean up temporary tables
-			await ServiceContext.reset();
-			
-			// Reinitialize with clean state
-			await ServiceContext.initialize();
-
+			const service = ServiceContext.getDataIntegration();
+			await service.purge({ all: true });
 			console.log("Test data cleared successfully");
 		} catch (error) {
-			throw new Error(`Test data cleanup failed: ${error}`);
+			throw new Error(`Test data cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
 	/**
 	 * Check if test data has been imported
-	 * @returns true if operational tables exist
+	 * @returns true if the common operational base reference resolves
 	 */
 	static async hasTestData(): Promise<boolean> {
 		if (!ServiceContext.isInitialized()) {
@@ -88,31 +122,16 @@ export class TestDataImporter {
 		}
 
 		try {
-			const datasetOps = ServiceContext.getDatasetOperations();
-			
-			// Try to query a common operational table to check if data exists
-			try {
-				const result = await datasetOps.query({
-					dataset: { id: "check", source: "duckdb", agentId: "test", operationId: "check", schema: [], rowCount: 0 },
-					query: "SELECT COUNT(*) as count FROM information_schema.tables WHERE table_name IN ('sales_order', 'product', 'customer')",
-					agentId: "test",
-					operationId: "check_data"
-				});
-				
-				// If we got here without error, check the count
-				return true; 
-			} catch (error) {
-				// If query fails, assume no test data
-				return false;
-			}
-		} catch (error) {
-			console.warn("Failed to check for test data:", error);
+			const service = ServiceContext.getDataIntegration();
+			await service.resolve("sales_order");
+			return true;
+		} catch {
 			return false;
 		}
 	}
 
 	/**
-	 * Get list of imported tables
+	 * Get list of imported tables (lineage roots), excluding internal metadata tables
 	 * @returns Array of table names
 	 */
 	static async getImportedTables(): Promise<string[]> {
@@ -121,25 +140,13 @@ export class TestDataImporter {
 		}
 
 		try {
-			const datasetOps = ServiceContext.getDatasetOperations();
-			
-			try {
-				// Use a simpler approach - execute query and use the result directly
-				const result = await datasetOps.query({
-					dataset: { id: "list_tables", source: "duckdb", agentId: "test", operationId: "list", schema: [], rowCount: 0 },
-					query: "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_name NOT LIKE 'sqlite_%' ORDER BY table_name",
-					agentId: "test",
-					operationId: "list_tables"
-				});
-				
-				// Since getData doesn't exist in DatasetOperations, we'll need to work around this
-				// For now, return empty array as we can't access the actual data
-				// This would need to be fixed in the data-integration package to add getData method
-				return [];
-			} catch (error) {
-				console.warn("Failed to get imported tables:", error);
-				return [];
-			}
+			const service = ServiceContext.getDataIntegration();
+			const reference = await service.query(
+				undefined,
+				"SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'main' AND table_name NOT LIKE '\\_di%' ORDER BY table_name",
+			);
+			const result = await service.read(reference);
+			return result.rows.map((row) => String(row.name));
 		} catch (error) {
 			console.warn("Failed to get imported tables:", error);
 			return [];
@@ -149,13 +156,13 @@ export class TestDataImporter {
 	/**
 	 * Import CSV data for testing
 	 * @param csvPath Path to CSV file
-	 * @param targetTable Target table name
+	 * @param targetTable Target table name (also used as the base reference id)
 	 * @returns Dataset reference
 	 */
 	static async importCSV(
 		csvPath: string,
 		targetTable: string,
-	): Promise<DatasetReference> {
+	): Promise<DataReference> {
 		if (!ServiceContext.isInitialized()) {
 			throw new Error(
 				"ServiceContext not initialized. Call initialize() before importing CSV data.",
@@ -164,38 +171,30 @@ export class TestDataImporter {
 
 		try {
 			const service = ServiceContext.getDataIntegration();
-			const result = await service.ingestStructured(
+			const reference = await service.ingest(
 				{ type: "csv", path: csvPath },
-				{
-					targetTable,
-					agentId: "test_import",
-					operationId: `csv_import_${targetTable}`,
-				},
+				{ id: targetTable, targetTable, tag: "test_import" },
 			);
-
-			if (result.type === "structured") {
-				console.log(`CSV data imported to table: ${targetTable}`);
-				return result.dataset;
-			}
-
-			throw new Error("Unexpected result type from CSV import");
+			console.log(`CSV data imported to table: ${targetTable}`);
+			return reference;
 		} catch (error) {
-			throw new Error(`CSV import failed: ${error}`);
+			throw new Error(`CSV import failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
 	/**
-	 * Create a test scenario with sample data
-	 * This creates a simple test table with sample data for testing purposes
-	 * 
-	 * @param tableName Name of the test table
+	 * Create a test table with sample data.
+	 * The facade ingests the rows as CSV content: schema detection and bulk
+	 * insert are handled by the kernel, and the reference is lineage-recorded.
+	 *
+	 * @param tableName Name of the test table (also the base reference id)
 	 * @param sampleData Sample data to insert
 	 * @returns Dataset reference
 	 */
 	static async createTestTable(
 		tableName: string,
 		sampleData: Record<string, unknown>[],
-	): Promise<DatasetReference> {
+	): Promise<DataReference> {
 		if (!ServiceContext.isInitialized()) {
 			throw new Error(
 				"ServiceContext not initialized. Call initialize() before creating test table.",
@@ -207,64 +206,25 @@ export class TestDataImporter {
 		}
 
 		try {
-			const datasetOps = ServiceContext.getDatasetOperations();
+			const service = ServiceContext.getDataIntegration();
+			const columns = Object.keys(sampleData[0] ?? {});
+			const escapeCsv = (value: unknown): string => {
+				const text = value === null || value === undefined ? "" : String(value);
+				return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+			};
+			const csv = [
+				columns.join(","),
+				...sampleData.map((row) => columns.map((column) => escapeCsv(row[column])).join(",")),
+			].join("\n");
 
-			// Infer schema from first row
-			const firstRow = sampleData[0];
-			if (!firstRow) {
-				throw new Error("First row of sample data is undefined");
-			}
-			
-			const columns = Object.keys(firstRow).map((key) => ({
-				name: key,
-				type: typeof firstRow[key] === "number" ? "DOUBLE" : "VARCHAR",
-			}));
-
-			// Create table using query builder
-			const createTableSQL = `
-				CREATE TABLE IF NOT EXISTS ${tableName} (
-					${columns.map((col) => `${col.name} ${col.type}`).join(", ")}
-				)
-			`;
-			
-			// Execute the table creation
-			await datasetOps.query({
-				dataset: { id: "create", source: "duckdb", agentId: "test", operationId: "create_table", schema: [], rowCount: 0 },
-				query: createTableSQL,
-				agentId: "test",
-				operationId: "create_table"
-			});
-
-			// Insert data using parameterized queries
-			for (const row of sampleData) {
-				const columns = Object.keys(row);
-				const values = Object.values(row);
-				const placeholders = values.map(() => "?").join(", ");
-				const columnNames = columns.join(", ");
-
-				const insertSQL = `INSERT INTO ${tableName} (${columnNames}) VALUES (${placeholders})`;
-				
-				await datasetOps.query({
-					dataset: { id: "insert", source: "duckdb", agentId: "test", operationId: "insert_data", schema: [], rowCount: 0 },
-					query: insertSQL,
-					parameters: values,
-					agentId: "test",
-					operationId: "insert_data"
-				});
-			}
-
-			// Create dataset reference
-			const datasetReference = await datasetOps.query({
-				dataset: { id: "select", source: "duckdb", agentId: "test", operationId: "select_data", schema: [], rowCount: 0 },
-				query: `SELECT * FROM ${tableName}`,
-				agentId: "test",
-				operationId: "select_data"
-			});
-
+			const reference = await service.ingest(
+				{ type: "csv", content: csv },
+				{ id: tableName, targetTable: tableName, tag: "test_import" },
+			);
 			console.log(`Test table created: ${tableName} with ${sampleData.length} rows`);
-			return datasetReference;
+			return reference;
 		} catch (error) {
-			throw new Error(`Test table creation failed: ${error}`);
+			throw new Error(`Test table creation failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 }

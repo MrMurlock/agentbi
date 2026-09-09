@@ -29,18 +29,6 @@ describe("ServiceContext", () => {
 		);
 	});
 
-	it("should throw error when getting dataset operations before initialization", () => {
-		expect(() => ServiceContext.getDatasetOperations()).toThrow(
-			"ServiceContext not initialized",
-		);
-	});
-
-	it("should throw error when getting document operations before initialization", () => {
-		expect(() => ServiceContext.getDocumentOperations()).toThrow(
-			"ServiceContext not initialized",
-		);
-	});
-
 	it("should perform health check when not initialized", async () => {
 		const health = await ServiceContext.healthCheck();
 		expect(health.dataIntegration).toBe(false);

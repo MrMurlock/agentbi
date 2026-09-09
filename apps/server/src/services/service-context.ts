@@ -6,22 +6,21 @@
  */
 
 import { DataIntegrationFactory } from "./data-integration-factory";
-import { DataIntegrationService } from "data-integration";
-import type { DatasetOperations, DocumentOperations } from "data-integration";
-import type { Config } from "data-integration";
+import { DataIntegration } from "data-integration";
+import type { ConfigOverrides } from "data-integration";
 
 /**
  * Service context for managing application services
  */
 export class ServiceContext {
-	private static dataIntegrationService: DataIntegrationService | null = null;
+	private static dataIntegrationService: DataIntegration | null = null;
 	private static initialized = false;
 
 	/**
 	 * Initialize all services
 	 * @param config Optional configuration for data-integration service
 	 */
-	static async initialize(config?: Partial<Config>): Promise<void> {
+	static async initialize(config?: ConfigOverrides): Promise<void> {
 		if (this.initialized) {
 			console.warn("ServiceContext already initialized");
 			return;
@@ -40,37 +39,17 @@ export class ServiceContext {
 	}
 
 	/**
-	 * Get the DataIntegrationService instance
+	 * Get the DataIntegration instance
 	 * @throws Error if services haven't been initialized
-	 * @returns DataIntegrationService instance
+	 * @returns DataIntegration instance
 	 */
-	static getDataIntegration(): DataIntegrationService {
+	static getDataIntegration(): DataIntegration {
 		if (!this.initialized || !this.dataIntegrationService) {
 			throw new Error(
 				"ServiceContext not initialized. Call initialize() first.",
 			);
 		}
 		return this.dataIntegrationService;
-	}
-
-	/**
-	 * Get DatasetOperations from data-integration service
-	 * @throws Error if services haven't been initialized
-	 * @returns DatasetOperations instance
-	 */
-	static getDatasetOperations(): DatasetOperations {
-		const service = this.getDataIntegration();
-		return service.getDatasetOperations();
-	}
-
-	/**
-	 * Get DocumentOperations from data-integration service
-	 * @throws Error if services haven't been initialized
-	 * @returns DocumentOperations instance
-	 */
-	static getDocumentOperations(): DocumentOperations {
-		const service = this.getDataIntegration();
-		return service.getDocumentOperations();
 	}
 
 	/**

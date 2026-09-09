@@ -1,14 +1,1 @@
-export * from "./types/index.js";
-export { DataIntegrationService } from "./core/DataIntegration.js";
-export { DuckDBManager } from "./core/DuckDBManager.js";
-export { ChromaManager } from "./core/ChromaManager.js";
-export { DuckDBDatasetOperations } from "./operations/DatasetOperations.js";
-export { ChromaDocumentOperations } from "./operations/DocumentOperations.js";
-export { QueryBuilder } from "./operations/QueryBuilder.js";
-export { ExcelParser } from "./ingestion/structured/ExcelParser.js";
-export { CSVParser } from "./ingestion/structured/CSVParser.js";
-export { SchemaMapper } from "./ingestion/structured/SchemaMapper.js";
-export { DocumentProcessor } from "./ingestion/unstructured/DocumentProcessor.js";
-export { TextExtractor } from "./ingestion/unstructured/TextExtractor.js";
-export { Chunker } from "./ingestion/unstructured/Chunker.js";
-export { getConfig, loadConfigFromEnv, type Config } from "./config/index.js";
+export * from "./v2";
