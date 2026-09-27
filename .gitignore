@@ -35,6 +35,8 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # turbo
 .turbo
+# metric-layer commit staging (a write that never finished leaves the directory behind)
+.kpi-staging-*
 # runtime databases
 apps/server/data/
 packages/data-integration/data/

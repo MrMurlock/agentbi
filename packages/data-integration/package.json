@@ -5,8 +5,8 @@
 	"private": true,
 	"scripts": {
 		"test": "bun test",
-		"test:unit": "bun test src/**/*.test.ts",
-		"test:integration": "bun test src/**/*.integration.test.ts",
+		"test:unit": "bun test $(find src -name '*.test.ts' ! -name '*.integration.test.ts')",
+		"test:integration": "files=$(find src -name '*.integration.test.ts'); if [ -n \"$files\" ]; then bun test $files; else echo 'No integration tests present'; fi",
 		"check-types": "tsc --noEmit"
 	},
 	"devDependencies": {

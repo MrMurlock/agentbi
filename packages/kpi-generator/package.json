@@ -1,0 +1,28 @@
+{
+	"name": "kpi-generator",
+	"module": "src/index.ts",
+	"type": "module",
+	"private": true,
+	"scripts": {
+		"test": "bun test",
+		"check-types": "tsc --noEmit",
+		"pilot": "dotenv -e ../../.env -- bun scripts/run-pilot.ts"
+	},
+	"devDependencies": {
+		"@types/bun": "latest",
+		"@types/node": "^26.2.0",
+		"typescript": "^5.9.3"
+	},
+	"peerDependencies": {
+		"typescript": "^5"
+	},
+	"dependencies": {
+		"@langchain/openai": "^1.2.5",
+		"config": "workspace:*",
+		"data-integration": "workspace:*"
+	},
+	"types": "./src/index.ts",
+	"exports": {
+		".": "./src/index.ts"
+	}
+}

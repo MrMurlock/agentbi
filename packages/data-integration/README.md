@@ -13,6 +13,9 @@ base data persists immutably in the DuckDB database file.
   resolve to the same dataset after a restart.
 - **No data duplication**: derived results are never stored — only their lineage
   (one SQL statement per node).
+- **Inventory & probe** (`catalog()`, `probeQuery()`): list the durable base datasets
+  and run read-only, non-recording `SELECT` probes (output schema + row count + optional
+  sample rows). Schema-generic surface for callers that inspect what was imported.
 
 See `ARCHITECTURE.md` for the design and `EXAMPLES.md` for runnable flows. The
 package knows nothing about agents, LLMs, or KPIs (see `docs/CONTEXT.md` boundaries).
@@ -50,6 +53,14 @@ const kpi = await data.query(undefined,
 	[80],
 	{ tag: "comercial", session: "chat-1" },
 );
+
+// Inventory & probe — read-only and non-recording (creates no lineage nodes)
+const bases = await data.catalog(); // durable base references + schema + rowCount
+const probe = await data.probeQuery(
+	'SELECT region, SUM(amount) AS total FROM "orders" WHERE amount > :floor GROUP BY region',
+	{ floor: 80 },
+	{ limit: 5 },
+); // -> { schema, rowCount, sample }
 
 // Documents
 await data.ingestDocuments({ type: "pdf", path: "./report.pdf" }, { collection: "reports" });

@@ -1,0 +1,562 @@
+/**
+ * Metric Layer Reader and Writer
+ *
+ * Every case runs against a temp directory seeded from the committed fixtures,
+ * never against a live config root: the corpus this suite needs must be part of
+ * the package, because a corpus that some later change deletes cannot assert a
+ * contract.
+ */
+
+import { afterAll, describe, expect, it } from "bun:test";
+import {
+	chmodSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as yaml from "js-yaml";
+import { ConfigLoader, type KPIDefinition, KPIDefinitionSchema } from "..";
+
+const FIXTURES = join(import.meta.dir, "fixtures");
+const KPI_FIXTURES = ["order_count", "revenue_by_month", "sales_by_channel"];
+const DOMAIN_FIXTURES = ["comercial"];
+
+/** The id rule, restated independently of the schema so the fixtures are checked against it directly. */
+const SLUG = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
+
+const staged: string[] = [];
+
+/**
+ * A config root inside its own case directory, so that a sibling created by
+ * `write` — the staging directory — is observable without scanning all of the
+ * system temp directory, where an unrelated one would fail the assertion.
+ */
+function stageEmptyRoot(): string {
+	const caseDir = mkdtempSync(join(tmpdir(), "config-layer-"));
+	staged.push(caseDir);
+	const root = join(caseDir, "kpis");
+	mkdirSync(root);
+	return root;
+}
+
+function stageFixtureRoot(): string {
+	const root = stageEmptyRoot();
+	cpSync(FIXTURES, root, { recursive: true });
+	return root;
+}
+
+/** The cold-start shape: the domain catalogue committed, no KPI files at all. */
+function stageDomainsOnlyRoot(): string {
+	const root = stageEmptyRoot();
+	cpSync(join(FIXTURES, "domains"), join(root, "domains"), { recursive: true });
+	return root;
+}
+
+/** Staging directories a write left beside this root, which is where it creates them. */
+function stagingSiblings(root: string): string[] {
+	return readdirSync(join(root, "..")).filter((name) => name.startsWith(".kpi-staging-"));
+}
+
+afterAll(() => {
+	for (const caseDir of staged) {
+		rmSync(caseDir, { recursive: true, force: true });
+	}
+});
+
+interface RawKpi {
+	id: string;
+	domain: string;
+	parameters?: { name: string; type: string; values?: string[] }[];
+}
+
+function readFixtureKpi(id: string): RawKpi {
+	return yaml.load(readFileSync(join(FIXTURES, "kpis", `${id}.yaml`), "utf-8")) as RawKpi;
+}
+
+function kpi(id: string, overrides: Partial<KPIDefinition> = {}): KPIDefinition {
+	return {
+		domain: "comercial",
+		name: `KPI ${id}`,
+		description: "A KPI committed by a test",
+		sqlQuery: "SELECT COUNT(*) AS total FROM sales_order",
+		outputFormat: "value",
+		visualizationType: "card",
+		...overrides,
+		id,
+	};
+}
+
+describe("the committed fixtures", () => {
+	it("are exactly the domain and KPI files the suite claims", () => {
+		expect(readdirSync(join(FIXTURES, "domains")).sort()).toEqual(DOMAIN_FIXTURES.map((id) => `${id}.yaml`));
+		expect(readdirSync(join(FIXTURES, "kpis")).sort()).toEqual(KPI_FIXTURES.map((id) => `${id}.yaml`));
+	});
+
+	it("declare ids that are readable slugs", () => {
+		for (const id of KPI_FIXTURES) {
+			expect(SLUG.test(readFixtureKpi(id).id)).toBe(true);
+		}
+		for (const id of DOMAIN_FIXTURES) {
+			const raw = yaml.load(readFileSync(join(FIXTURES, "domains", `${id}.yaml`), "utf-8")) as RawKpi;
+			expect(SLUG.test(raw.id)).toBe(true);
+		}
+	});
+
+	it("give every enum parameter a non-empty list of values", () => {
+		for (const id of KPI_FIXTURES) {
+			for (const parameter of readFixtureKpi(id).parameters ?? []) {
+				if (parameter.type === "enum") {
+					expect(parameter.values?.length ?? 0).toBeGreaterThan(0);
+				}
+			}
+		}
+	});
+
+	it("exercise a required date parameter, a required enum parameter and no parameters at all", async () => {
+		const { kpis } = await new ConfigLoader(FIXTURES).get();
+		const byId = new Map(kpis.map((entry) => [entry.id, entry]));
+
+		expect(byId.get("revenue_by_month")?.parameters?.map((parameter) => parameter.type)).toEqual(["date", "date"]);
+		expect(byId.get("revenue_by_month")?.parameters?.every((parameter) => parameter.required)).toBe(true);
+
+		const channel = byId.get("sales_by_channel")?.parameters?.[0];
+		expect(channel?.type).toBe("enum");
+		expect(channel?.required).toBe(true);
+		expect(channel?.values).toEqual(["ONLINE", "STORE"]);
+
+		// `parameters: []` is preserved as an empty list, not dropped.
+		expect(byId.get("order_count")?.parameters).toEqual([]);
+	});
+});
+
+describe("ConfigLoader.get", () => {
+	it("reads the whole layer: every domain and every KPI", async () => {
+		const config = await new ConfigLoader(FIXTURES).get();
+		expect(config.domains).toHaveLength(1);
+		expect(config.kpis).toHaveLength(3);
+		expect(config.domains[0]?.id).toBe("comercial");
+		expect(config.domains[0]?.responsibility).toContain("comercialmente");
+	});
+
+	it("scans files in deterministic sorted order", async () => {
+		const config = await new ConfigLoader(FIXTURES).get();
+		expect(config.kpis.map((entry) => entry.id)).toEqual(KPI_FIXTURES);
+	});
+
+	it("preserves the optional fields a KPI file carries", async () => {
+		const config = await new ConfigLoader(FIXTURES).get();
+		const revenue = config.kpis.find((entry) => entry.id === "revenue_by_month");
+		expect(revenue?.unit).toBe("$");
+		expect(revenue?.higherIsBetter).toBe(true);
+		expect(revenue?.tags).toEqual(["revenue", "sales"]);
+		expect(revenue?.relatedKPIs).toEqual(["order_count"]);
+		expect(revenue?.provenance?.source).toBe("hand_written");
+
+		// The whole provenance shape a discovered KPI carries, and a parameter
+		// default. zod strips an unknown key rather than rejecting the file, so a
+		// field this schema stops naming would leave the reader quietly reporting a
+		// KPI with less in it than the file has — which is why it is pinned here.
+		const byChannel = config.kpis.find((entry) => entry.id === "sales_by_channel");
+		expect(byChannel?.provenance).toEqual({
+			source: "discovered",
+			discoveredAt: "2026-09-17T04:08:01.655Z",
+			certifiedAt: "2026-09-17T04:08:01.655Z",
+			sourceTables: ["sales_order"],
+			confidence: 0.95,
+		});
+		expect(byChannel?.parameters?.[0]?.default).toBe("ONLINE");
+	});
+
+	it("rejects a KPI whose provenance has lost its required source instead of reading it as empty", () => {
+		const base = kpi("by_channel", {
+			parameters: [{ name: "channel", type: "enum", required: true, values: ["ONLINE"] }],
+		});
+		const withoutSource = KPIDefinitionSchema.safeParse({
+			...base,
+			provenance: { discoveredAt: "2026-09-17T04:08:01.655Z" },
+		});
+		expect(withoutSource.success).toBe(false);
+		if (!withoutSource.success) {
+			expect(withoutSource.error.issues.map((issue) => issue.path.join("."))).toContain("provenance.source");
+		}
+	});
+
+	it("memoizes: the second call is the first call's result", async () => {
+		const loader = new ConfigLoader(FIXTURES);
+		const first = await loader.get();
+		expect(await loader.get()).toBe(first);
+	});
+
+	it("reads disk once, so a change made after the first call is not picked up", async () => {
+		const root = stageFixtureRoot();
+		const loader = new ConfigLoader(root);
+		const first = await loader.get();
+
+		writeFileSync(join(root, "kpis", "late_arrival.yaml"), yaml.dump(kpi("late_arrival")));
+		expect((await loader.get()).kpis).toHaveLength(first.kpis.length);
+
+		// A reader that has not read yet does see it: the memo changed, not the root.
+		const reread = await new ConfigLoader(root).get();
+		expect(reread.kpis.map((entry) => entry.id)).toEqual(["late_arrival", ...KPI_FIXTURES]);
+	});
+
+	it("reads the same layer identically from two independent loaders", async () => {
+		const first = await new ConfigLoader(FIXTURES).get();
+		const second = await new ConfigLoader(FIXTURES).get();
+		expect(JSON.stringify(second)).toBe(JSON.stringify(first));
+	});
+
+	it("accepts a root with domains and no KPIs, which is the cold start of a machine-only layer", async () => {
+		const config = await new ConfigLoader(stageDomainsOnlyRoot()).get();
+		expect(config.domains).toHaveLength(1);
+		expect(config.kpis).toEqual([]);
+	});
+
+	it("throws on a root with no domains and no KPIs at all", async () => {
+		await expect(new ConfigLoader(stageEmptyRoot()).get()).rejects.toThrow(/No KPI configuration found/);
+	});
+
+	it("throws on a root that does not exist, naming it", async () => {
+		await expect(new ConfigLoader("/nonexistent/metric-layer").get()).rejects.toThrow(
+			/Configuration root '\/nonexistent\/metric-layer' does not exist/,
+		);
+	});
+
+	it("throws on a duplicate KPI id across two files, naming both", async () => {
+		const root = stageFixtureRoot();
+		cpSync(join(root, "kpis", "order_count.yaml"), join(root, "kpis", "order_count_copy.yaml"));
+
+		const loader = new ConfigLoader(root);
+		await expect(loader.get()).rejects.toThrow(/Duplicate KPI id 'order_count'/);
+		await expect(loader.get()).rejects.toThrow(/order_count_copy\.yaml/);
+	});
+
+	it("throws on a KPI referencing an undeclared domain, naming the file", async () => {
+		const root = stageFixtureRoot();
+		const file = join(root, "kpis", "order_count.yaml");
+		writeFileSync(file, readFileSync(file, "utf-8").replace("domain: comercial", "domain: does_not_exist"));
+
+		const loader = new ConfigLoader(root);
+		await expect(loader.get()).rejects.toThrow(/references unknown domain 'does_not_exist'/);
+		await expect(loader.get()).rejects.toThrow(/order_count\.yaml/);
+	});
+
+	it("throws on an invalid per-file value, naming the file", async () => {
+		const root = stageFixtureRoot();
+		const file = join(root, "kpis", "order_count.yaml");
+		writeFileSync(
+			file,
+			readFileSync(file, "utf-8").replace("visualizationType: card", "visualizationType: pie_chart"),
+		);
+
+		const loader = new ConfigLoader(root);
+		await expect(loader.get()).rejects.toThrow(/Invalid KPI file/);
+		await expect(loader.get()).rejects.toThrow(/order_count\.yaml/);
+	});
+
+	it("throws on a KPI whose SQL is not structurally valid, naming the file", async () => {
+		const root = stageFixtureRoot();
+		writeFileSync(
+			join(root, "kpis", "broken_sql.yaml"),
+			[
+				"id: broken_sql",
+				"domain: comercial",
+				"name: Broken SQL",
+				"description: A KPI whose SQL is not a read-only SELECT",
+				"sqlQuery: UPDATE sales_order SET total_amount = 0",
+				"outputFormat: value",
+				"visualizationType: card",
+				"",
+			].join("\n"),
+		);
+
+		const loader = new ConfigLoader(root);
+		await expect(loader.get()).rejects.toThrow(/SQL validation failed/);
+		await expect(loader.get()).rejects.toThrow(/broken_sql\.yaml/);
+	});
+
+	it("throws on an invalid domain file, naming the file", async () => {
+		const root = stageFixtureRoot();
+		writeFileSync(join(root, "domains", "comercial.yaml"), "id: comercial\nname: Comercial\n");
+
+		await expect(new ConfigLoader(root).get()).rejects.toThrow(/Invalid domain file/);
+	});
+});
+
+describe("the id and enum refinements", () => {
+	it("accepts the fixture KPIs", () => {
+		for (const id of KPI_FIXTURES) {
+			const raw = yaml.load(readFileSync(join(FIXTURES, "kpis", `${id}.yaml`), "utf-8"));
+			expect(KPIDefinitionSchema.safeParse(raw).success).toBe(true);
+		}
+	});
+
+	it("rejects an id that is not a readable slug", () => {
+		for (const id of ["Sales Revenue", "9lives", "trailing_", "double__underscore", "with-dash", "with space"]) {
+			const result = KPIDefinitionSchema.safeParse(kpi(id));
+			expect(result.success).toBe(false);
+			if (!result.success) {
+				expect(result.error.issues.some((issue) => issue.path[0] === "id")).toBe(true);
+			}
+		}
+	});
+
+	it("rejects an empty id and one longer than 64 characters, and accepts exactly 64", () => {
+		expect(KPIDefinitionSchema.safeParse(kpi("")).success).toBe(false);
+		expect(KPIDefinitionSchema.safeParse(kpi("a".repeat(64))).success).toBe(true);
+		expect(KPIDefinitionSchema.safeParse(kpi("a".repeat(65))).success).toBe(false);
+	});
+
+	it("rejects an undeclared domain slug the same way", () => {
+		const result = KPIDefinitionSchema.safeParse(kpi("revenue_by_month", { domain: "Not A Domain" }));
+		expect(result.success).toBe(false);
+	});
+
+	it("rejects an enum parameter that does not declare its values", () => {
+		const withoutValues = kpi("by_channel", {
+			parameters: [{ name: "channel", type: "enum", required: true }],
+		});
+		const withEmptyValues = kpi("by_channel", {
+			parameters: [{ name: "channel", type: "enum", required: true, values: [] }],
+		});
+		expect(KPIDefinitionSchema.safeParse(withoutValues).success).toBe(false);
+		expect(KPIDefinitionSchema.safeParse(withEmptyValues).success).toBe(false);
+	});
+
+	it("accepts an enum parameter that declares its values, and a non-enum parameter that does not", () => {
+		expect(
+			KPIDefinitionSchema.safeParse(
+				kpi("by_channel", {
+					parameters: [{ name: "channel", type: "enum", required: true, values: ["ONLINE"] }],
+				}),
+			).success,
+		).toBe(true);
+		expect(
+			KPIDefinitionSchema.safeParse(
+				kpi("by_channel", { parameters: [{ name: "label", type: "string", required: false }] }),
+			).success,
+		).toBe(true);
+	});
+});
+
+describe("ConfigLoader.write", () => {
+	it("commits a KPI at kpis/<id>.yaml and leaves the memo equal to disk", async () => {
+		const root = stageFixtureRoot();
+		const loader = new ConfigLoader(root);
+		expect((await loader.get()).kpis).toHaveLength(3);
+
+		const result = await loader.write([kpi("new_kpi")]);
+		expect(result).toEqual({ written: ["new_kpi"], failed: [] });
+
+		expect(existsSync(join(root, "kpis", "new_kpi.yaml"))).toBe(true);
+		const memo = await loader.get();
+		expect(memo.kpis.map((entry) => entry.id)).toEqual(["new_kpi", ...KPI_FIXTURES]);
+
+		// Disk and memo are the same thing: an independent reader sees the new KPI too.
+		const reread = await new ConfigLoader(root).get();
+		expect(reread.kpis.map((entry) => entry.id)).toEqual(memo.kpis.map((entry) => entry.id));
+	});
+
+	it("overwrites the file carrying an id rather than adding a second one", async () => {
+		const root = stageFixtureRoot();
+		const result = await new ConfigLoader(root).write([kpi("order_count", { name: "Renamed" })]);
+
+		expect(result.written).toEqual(["order_count"]);
+		expect(readdirSync(join(root, "kpis")).sort()).toEqual(KPI_FIXTURES.map((id) => `${id}.yaml`));
+		const config = await new ConfigLoader(root).get();
+		expect(config.kpis).toHaveLength(3);
+		expect(config.kpis.find((entry) => entry.id === "order_count")?.name).toBe("Renamed");
+	});
+
+	it("takes the last definition of a repeated id, and commits deterministically", async () => {
+		const root = stageFixtureRoot();
+		const result = await new ConfigLoader(root).write([
+			kpi("order_count", { name: "First" }),
+			kpi("order_count", { name: "Second" }),
+		]);
+
+		expect(result.written).toEqual(["order_count"]);
+		const config = await new ConfigLoader(root).get();
+		expect(config.kpis.find((entry) => entry.id === "order_count")?.name).toBe("Second");
+	});
+
+	it("leaves one file per id when the id is also carried by a .yml sibling", async () => {
+		const root = stageFixtureRoot();
+		cpSync(join(root, "kpis", "order_count.yaml"), join(root, "kpis", "order_count.yml"));
+
+		await new ConfigLoader(root).write([kpi("order_count", { name: "Renamed" })]);
+		expect(readdirSync(join(root, "kpis")).sort()).toEqual(KPI_FIXTURES.map((id) => `${id}.yaml`));
+		expect((await new ConfigLoader(root).get()).kpis).toHaveLength(3);
+	});
+
+	it("takes over an id that only exists as a .yml file, without ever leaving two files for one id", async () => {
+		const root = stageFixtureRoot();
+		// The legacy shape: a valid, readable layer where this id is carried solely by
+		// the extension the package does not write. The commit removes that file
+		// before the new one lands, so every intermediate state names either one id
+		// or none — never two.
+		renameSync(join(root, "kpis", "order_count.yaml"), join(root, "kpis", "order_count.yml"));
+		expect((await new ConfigLoader(root).get()).kpis.map((entry) => entry.id)).toEqual(KPI_FIXTURES);
+
+		const result = await new ConfigLoader(root).write([kpi("order_count", { name: "Renamed" })]);
+		expect(result).toEqual({ written: ["order_count"], failed: [] });
+		expect(readdirSync(join(root, "kpis")).sort()).toEqual(KPI_FIXTURES.map((id) => `${id}.yaml`));
+
+		const reread = await new ConfigLoader(root).get();
+		expect(reread.kpis.map((entry) => entry.id)).toEqual(KPI_FIXTURES);
+		expect(reread.kpis.find((entry) => entry.id === "order_count")?.name).toBe("Renamed");
+	});
+
+	it("collects a rejected KPI, still commits the rest, and keeps it out of the memo", async () => {
+		const root = stageFixtureRoot();
+		const loader = new ConfigLoader(root);
+		const result = await loader.write([
+			kpi("Bad Id"),
+			kpi("revenue_by_month", { sqlQuery: "SELECT COUNT( AS total FROM sales_order" }),
+			kpi("new_kpi"),
+		]);
+
+		expect(result.written).toEqual(["new_kpi"]);
+		expect(result.failed.map((entry) => entry.id)).toEqual(["Bad Id", "revenue_by_month"]);
+		expect(result.failed[0]?.reason).toContain("snake_case slug");
+		expect(result.failed[1]?.reason).toContain("Unbalanced parentheses");
+
+		// The writing loader's own memo: the staged layer minus the failed ids, so the
+		// id whose rewrite was rejected is absent from it.
+		const memo = await loader.get();
+		expect(memo.kpis.map((entry) => entry.id)).toEqual(["new_kpi", "order_count", "sales_by_channel"]);
+
+		// Its pre-existing file is still on disk, and a reader that has not read yet
+		// still sees it. The memo is deliberately not a mirror of that read: it
+		// describes the layer this loader stands behind, and `revenue_by_month` is
+		// not part of it because the write that would have replaced it did not land.
+		expect(existsSync(join(root, "kpis", "revenue_by_month.yaml"))).toBe(true);
+		const fresh = await new ConfigLoader(root).get();
+		expect(fresh.kpis.map((entry) => entry.id)).toEqual(["new_kpi", ...KPI_FIXTURES]);
+	});
+
+	it("leaves a valid batch minus any subset still readable, which is what makes a partial commit safe", async () => {
+		const candidates = [kpi("alpha"), kpi("beta"), kpi("gamma")];
+
+		// Every subset of an accepted batch, each committed against its own copy of the
+		// same root: the layout left behind has to be one the reader accepts, which is
+		// what lets a commit stop part-way without bricking the layer.
+		for (let mask = 1; mask < 1 << candidates.length; mask += 1) {
+			const root = stageFixtureRoot();
+			const batch = candidates.filter((_, index) => (mask & (1 << index)) !== 0);
+			const result = await new ConfigLoader(root).write(batch);
+			expect(result.failed).toEqual([]);
+			// The reader's order is filename order, so the union is sorted, not appended.
+			const ids = (await new ConfigLoader(root).get()).kpis.map((entry) => entry.id);
+			expect(ids).toEqual([...KPI_FIXTURES, ...batch.map((entry) => entry.id)].sort());
+		}
+	});
+
+	it("refuses a KPI whose domain is not declared, leaving the root untouched", async () => {
+		const root = stageFixtureRoot();
+		const loader = new ConfigLoader(root);
+
+		await expect(loader.write([kpi("orphan", { domain: "does_not_exist" })])).rejects.toThrow(
+			/references unknown domain 'does_not_exist'/,
+		);
+		expect(existsSync(join(root, "kpis", "orphan.yaml"))).toBe(false);
+		expect((await loader.get()).kpis).toHaveLength(3);
+	});
+
+	it("refuses a root that declares no domains, before staging anything", async () => {
+		const root = stageEmptyRoot();
+		await expect(new ConfigLoader(root).write([kpi("new_kpi")])).rejects.toThrow(/declares no domains/);
+	});
+
+	it("refuses a root that does not exist", async () => {
+		await expect(new ConfigLoader("/nonexistent/metric-layer").write([kpi("new_kpi")])).rejects.toThrow(
+			/does not exist/,
+		);
+	});
+
+	it("refuses a batch whose post-commit layout cannot be read, naming the real file and committing nothing", async () => {
+		const root = stageFixtureRoot();
+		// A file that declares an id the batch also writes, under a name of its own:
+		// the staged layout then carries one id twice, and the reader must refuse it.
+		// A directory stands in for an unreadable file so the staged read is what fails.
+		mkdirSync(join(root, "kpis", "zz_unreadable.yaml"));
+		const loader = new ConfigLoader(root);
+
+		await expect(loader.write([kpi("new_kpi")])).rejects.toThrow(
+			/post-commit layout staged for .* is invalid/,
+		);
+		// The offending file is reported at its real path, not at the staging path the
+		// error was raised against, which no longer exists.
+		await expect(loader.write([kpi("new_kpi")])).rejects.toThrow(
+			new RegExp(`${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/kpis/zz_unreadable\\.yaml`),
+		);
+		expect(existsSync(join(root, "kpis", "new_kpi.yaml"))).toBe(false);
+		expect(stagingSiblings(root)).toEqual([]);
+	});
+
+	it("never reaches the commit when the fault is already in the root, so no pre-existing fault can tear a commit", async () => {
+		const root = stageFixtureRoot();
+		// A non-empty directory where the second id's file belongs. The reader's scan
+		// selects entries by name, so a directory called `blocked.yaml` is selected
+		// and then refused on read — and because the staged replica is a copy of this
+		// very directory, the fault is reproduced there and caught before a single
+		// rename happens. That is why a mid-loop commit failure cannot be provoked
+		// from a fault that exists beforehand: it would need a fault that appears
+		// after staging, which is not reproducible without a hook in `commit`.
+		mkdirSync(join(root, "kpis", "blocked.yaml"));
+		writeFileSync(join(root, "kpis", "blocked.yaml", "occupied"), "x");
+		const before = readdirSync(join(root, "kpis")).sort();
+		const loader = new ConfigLoader(root);
+
+		await expect(loader.write([kpi("aa_first"), kpi("blocked"), kpi("zz_third")])).rejects.toThrow();
+
+		// Nothing committed, and the root is exactly as it was, fault included.
+		expect(readdirSync(join(root, "kpis")).sort()).toEqual(before);
+		expect(existsSync(join(root, "kpis", "aa_first.yaml"))).toBe(false);
+		expect(existsSync(join(root, "kpis", "zz_third.yaml"))).toBe(false);
+		expect(stagingSiblings(root)).toEqual([]);
+		// A failed write leaves no memo behind: the next `get` re-reads and reports
+		// the real state of the root rather than a half-written idea of it.
+		await expect(loader.get()).rejects.toThrow(/Failed to parse YAML file/);
+	});
+
+	// A commit that stops part-way needs a filesystem that refuses a rename, which a
+	// process running as root would not honour.
+	it.skipIf(process.getuid?.() === 0)(
+		"re-derives the memo from what landed when the commit itself fails",
+		async () => {
+			const root = stageFixtureRoot();
+			const loader = new ConfigLoader(root);
+			// The memo is deliberately left unread before the write, so a later `get()`
+			// cannot be answered from a value the pre-write read already held.
+			chmodSync(join(root, "kpis"), 0o500);
+			await expect(loader.write([kpi("new_kpi")])).rejects.toThrow();
+			chmodSync(join(root, "kpis"), 0o700);
+
+			// Nothing landed, so the memo is the pre-existing layer rather than null.
+			// Proving that means proving `get()` no longer falls back to a disk read: a
+			// file added after the failure is visible to a fresh reader and not to this
+			// loader, which is exactly what a re-derived memo and a stale one differ on.
+			writeFileSync(join(root, "kpis", "zz_added_later.yaml"), yaml.dump(kpi("zz_added_later")));
+			const memo = await loader.get();
+			expect(memo.kpis.map((entry) => entry.id)).toEqual(KPI_FIXTURES);
+			const fresh = await new ConfigLoader(root).get();
+			expect(fresh.kpis.map((entry) => entry.id)).toEqual([...KPI_FIXTURES, "zz_added_later"]);
+			expect(stagingSiblings(root)).toEqual([]);
+		},
+	);
+
+	it("leaves no staging directory behind after a successful commit", async () => {
+		const root = stageFixtureRoot();
+		await new ConfigLoader(root).write([kpi("new_kpi")]);
+		expect(stagingSiblings(root)).toEqual([]);
+	});
+});

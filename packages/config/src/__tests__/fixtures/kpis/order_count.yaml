@@ -1,0 +1,15 @@
+id: order_count
+domain: comercial
+name: Order Count
+description: Cantidad de órdenes de venta creadas en el período
+sqlQuery: |
+  SELECT COUNT(*) AS order_count
+  FROM sales_order so
+  WHERE so.created_at >= :start_date
+    AND so.created_at <= :end_date
+parameters: []
+outputFormat: value
+visualizationType: card
+higherIsBetter: true
+provenance:
+  source: hand_written

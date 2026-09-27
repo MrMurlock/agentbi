@@ -1,0 +1,33 @@
+id: revenue_by_month
+domain: comercial
+name: Revenue by Month
+description: Ingresos mensuales, como la suma del total de las órdenes de venta entregadas
+sqlQuery: |
+  SELECT DATE_TRUNC('month', so.created_at) AS period,
+         SUM(so.total_amount) AS revenue
+  FROM sales_order so
+  WHERE so.status IN ('COMPLETED', 'DELIVERED')
+    AND so.created_at >= :start_date
+    AND so.created_at <= :end_date
+  GROUP BY DATE_TRUNC('month', so.created_at)
+  ORDER BY period ASC
+parameters:
+  - name: start_date
+    type: date
+    required: true
+    description: Fecha de inicio del período
+  - name: end_date
+    type: date
+    required: true
+    description: Fecha de fin del período
+outputFormat: timeSeries
+visualizationType: line
+unit: $
+higherIsBetter: true
+relatedKPIs:
+  - order_count
+tags:
+  - revenue
+  - sales
+provenance:
+  source: hand_written

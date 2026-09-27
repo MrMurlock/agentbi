@@ -189,6 +189,17 @@ export interface FieldStatistics {
 	count: number;
 	nullCount: number;
 	uniqueCount?: number;
+	/**
+	 * The column's value set, present only when `describe` was asked for one *and*
+	 * the column qualified: 2 to `valuesLimit` distinct values, truncated to
+	 * `maxValueChars` characters. A column with a single distinct value has no set
+	 * — a constant tells a reader nothing they cannot read off `min`/`max`.
+	 *
+	 * Split on commas in SQL-then-code order, so a value that itself contains a
+	 * comma arrives as two entries. Deliberate: a guard that dropped such values
+	 * would silently discard legitimate input.
+	 */
+	values?: string[];
 	min?: unknown;
 	max?: unknown;
 	mean?: number;
@@ -196,9 +207,59 @@ export interface FieldStatistics {
 	stddev?: number;
 }
 
+/**
+ * Options for `describe`.
+ *
+ * There is deliberately no default for `valuesLimit`: a caller that does not ask
+ * for value sets pays nothing for them, and the statements `describe` issues stay
+ * exactly what they were. A caller that wants them opts in with its own cap.
+ */
+export interface DescribeOptions {
+	/** Columns to describe; omitted means every column. */
+	fields?: string[];
+	/**
+	 * Fetch a value set for columns whose distinct count is between 2 and this
+	 * number, inclusive. Omitted means no value sets are fetched at all.
+	 */
+	valuesLimit?: number;
+	/**
+	 * Caps the serialised value set, and is **required** whenever `valuesLimit` is
+	 * set: `valuesLimit` bounds how many values there are and nothing about how
+	 * long they are, so without this a high-cardinality column puts an unbounded
+	 * string into every prompt that reads it (`customer.last_name`, 1247 distinct,
+	 * serialises to 17,531 bytes on the real ops data).
+	 *
+	 * **Characters, not bytes.** The cap is applied in SQL with `left()`, which
+	 * counts characters — measured, `left(x, 6)` over 2-byte-per-character text
+	 * yields 6 characters and 12 bytes. So this is a byte bound only for ASCII
+	 * data, which is what the ops corpus is; the name says what the implementation
+	 * does rather than what it cannot promise.
+	 */
+	maxValueChars?: number;
+}
+
 export interface DatasetDescription {
 	reference: DataReference;
 	statistics: Record<string, FieldStatistics>;
+}
+
+/** One durable, non-ephemeral base reference in the dataset catalog. */
+export interface CatalogEntry {
+	id: ReferenceId;
+	schema: ColumnSchema[];
+	rowCount: number;
+	provenance: ProvenanceTag | null;
+}
+
+export interface ProbeOptions {
+	/** Maximum number of sample rows to return; omitted means no sample rows are fetched. */
+	limit?: number;
+}
+
+export interface ProbeResult {
+	schema: ColumnSchema[];
+	rowCount: number;
+	sample?: Record<string, unknown>[];
 }
 
 export type PurgeCriteria = { session: SessionKey } | { olderThan: string } | { all: true };

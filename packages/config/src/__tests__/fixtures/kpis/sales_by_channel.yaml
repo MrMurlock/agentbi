@@ -1,0 +1,35 @@
+id: sales_by_channel
+domain: comercial
+name: Sales by Channel
+description: Ingresos por canal de venta, para comparar el comportamiento de cada canal
+sqlQuery: |
+  SELECT so.channel AS channel,
+         SUM(so.total_amount) AS revenue
+  FROM sales_order so
+  WHERE so.status IN ('COMPLETED', 'DELIVERED')
+    AND so.channel = :channel
+  GROUP BY so.channel
+  ORDER BY revenue DESC
+parameters:
+  - name: channel
+    type: enum
+    required: true
+    description: Canal de venta a reportar
+    values:
+      - ONLINE
+      - STORE
+    default: ONLINE
+outputFormat: ranking
+visualizationType: bar
+unit: $
+higherIsBetter: true
+tags:
+  - channels
+  - sales
+provenance:
+  source: discovered
+  discoveredAt: '2026-09-17T04:08:01.655Z'
+  certifiedAt: '2026-09-17T04:08:01.655Z'
+  sourceTables:
+    - sales_order
+  confidence: 0.95

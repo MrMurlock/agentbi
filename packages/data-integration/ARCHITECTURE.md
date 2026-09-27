@@ -24,10 +24,29 @@ the root barrel is facade-centric. A public-surface test locks the barrel conten
 ## The facade (external seam)
 
 `DataIntegration` is flat and small: `initialize`, `ingest`, `ingestDocuments`,
-`filter`, `aggregate`, `join`, `sample`, `describe`, `query`, `read`, `resolve`,
-`executeScript`, `purge`, `healthCheck`, `close`. Everything else (types, config,
-ports, adapters) is public only as far as injection and error handling require.
-Internal SQL builders and id helpers do not leak.
+`filter`, `aggregate`, `join`, `sample`, `describe`, `catalog`, `probeQuery`,
+`query`, `read`, `resolve`, `executeScript`, `purge`, `healthCheck`, `close`. Everything
+else (types, config, ports, adapters) is public only as far as injection and error
+handling require. Internal SQL builders and id helpers do not leak.
+
+## Inventory and non-recording probe
+
+Two schema-generic additions keep discovery callers from composing information-schema
+SQL and from polluting lineage:
+
+- **`catalog(): Promise<CatalogEntry[]>`** — the durable, non-ephemeral base references
+  (`CatalogEntry = { id, schema, rowCount, provenance }`), read from the lineage store;
+  derived nodes and ephemeral bases are excluded. This is the observation input for the
+  server's discovery pipeline.
+- **`probeQuery(sql, parameters?, options?): Promise<ProbeResult>`** — a read-only probe
+  of arbitrary `SELECT` SQL with bound named parameters. It returns the output schema, a
+  `COUNT`-wrapped row count, and (when `options.limit` is set) sample rows; it rejects
+  non-`SELECT` statements, creates no view or derived reference, and records nothing in
+  lineage, so a probe can never produce a reference the agent tooling would later cite.
+  `ProbeOptions = { limit?: number }`, `ProbeResult = { schema, rowCount, sample? }`.
+
+Both methods are exposed on the public facade and implemented against the DuckDB engine
+and the memory test engines.
 
 ## Dataset checkpoints (lineage model)
 

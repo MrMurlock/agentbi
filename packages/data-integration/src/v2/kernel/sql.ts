@@ -119,3 +119,197 @@ export function inlineParameters(sql: string, parameters: unknown[]): string {
 	}
 	return result;
 }
+
+/** Extracts the first SQL keyword, skipping leading whitespace and comments. */
+function leadingKeyword(sql: string): string {
+	let position = 0;
+	while (position < sql.length) {
+		const character = sql[position];
+		if (character === undefined) {
+			break;
+		}
+		if (character === "-" && sql[position + 1] === "-") {
+			while (position < sql.length && sql[position] !== "\n") {
+				position += 1;
+			}
+			continue;
+		}
+		if (character === "/" && sql[position + 1] === "*") {
+			position += 2;
+			while (position < sql.length && !(sql[position] === "*" && sql[position + 1] === "/")) {
+				position += 1;
+			}
+			position += 2;
+			continue;
+		}
+		if (/\s/.test(character)) {
+			position += 1;
+			continue;
+		}
+		break;
+	}
+	const match = /^[A-Za-z_][A-Za-z0-9_]*/.exec(sql.slice(position));
+	return match === null ? "" : match[0].toLowerCase();
+}
+
+/** True when a `;` appears outside string literals, quoted identifiers, and comments. */
+function containsStatementTerminator(sql: string): boolean {
+	let position = 0;
+	while (position < sql.length) {
+		const character = sql[position];
+		if (character === undefined) {
+			break;
+		}
+		if (character === "-" && sql[position + 1] === "-") {
+			while (position < sql.length && sql[position] !== "\n") {
+				position += 1;
+			}
+			continue;
+		}
+		if (character === "/" && sql[position + 1] === "*") {
+			position += 2;
+			while (position < sql.length && !(sql[position] === "*" && sql[position + 1] === "/")) {
+				position += 1;
+			}
+			position += 2;
+			continue;
+		}
+		if (character === "'" || character === '"') {
+			const quote = character;
+			position += 1;
+			while (position < sql.length) {
+				const inner = sql[position];
+				if (inner === undefined) {
+					break;
+				}
+				if (inner === quote && sql[position + 1] === quote) {
+					position += 2;
+					continue;
+				}
+				if (inner === quote) {
+					position += 1;
+					break;
+				}
+				position += 1;
+			}
+			continue;
+		}
+		if (character === ";") {
+			return true;
+		}
+		position += 1;
+	}
+	return false;
+}
+
+/**
+ * Static guard for the read-only probe: rejects empty input, any statement whose
+ * first keyword is not SELECT/WITH, and multi-statement input. The engine's
+ * parse-level LIMIT 0 wrap remains the authoritative check; this guard also
+ * protects non-parsing adapters (e.g. the in-memory test store).
+ */
+export function assertSelectStatement(sql: string): void {
+	if (sql.trim() === "") {
+		throw new OperationError("Probe SQL must not be empty");
+	}
+	const keyword = leadingKeyword(sql);
+	if (keyword !== "select" && keyword !== "with") {
+		throw new OperationError(
+			`Probe SQL must be a single read-only SELECT statement; received "${keyword === "" ? "unknown" : keyword}"`,
+		);
+	}
+	if (containsStatementTerminator(sql)) {
+		throw new OperationError(
+			"Probe SQL must be a single read-only SELECT statement; multiple statements are not allowed",
+		);
+	}
+}
+
+export interface BoundNamedParameters {
+	sql: string;
+	parameters: unknown[];
+}
+
+/**
+ * Binds `:name` placeholders to positional engine parameters. The scan is
+ * quote/comment-aware and leaves `::` casts untouched, so only real placeholders
+ * are replaced; missing values fail before any statement runs. Repeated
+ * placeholders bind the same value at each occurrence.
+ */
+export function bindNamedParameters(sql: string, parameters: Record<string, unknown>): BoundNamedParameters {
+	const bound: unknown[] = [];
+	let result = "";
+	let position = 0;
+
+	while (position < sql.length) {
+		const character = sql[position];
+		if (character === undefined) {
+			break;
+		}
+		if (character === "-" && sql[position + 1] === "-") {
+			while (position < sql.length && sql[position] !== "\n") {
+				result += sql[position];
+				position += 1;
+			}
+			continue;
+		}
+		if (character === "/" && sql[position + 1] === "*") {
+			result += "/*";
+			position += 2;
+			while (position < sql.length && !(sql[position] === "*" && sql[position + 1] === "/")) {
+				result += sql[position];
+				position += 1;
+			}
+			result += "*/";
+			position += 2;
+			continue;
+		}
+		if (character === "'" || character === '"') {
+			const quote = character;
+			result += quote;
+			position += 1;
+			while (position < sql.length) {
+				const inner = sql[position];
+				if (inner === undefined) {
+					break;
+				}
+				if (inner === quote && sql[position + 1] === quote) {
+					result += quote + quote;
+					position += 2;
+					continue;
+				}
+				if (inner === quote) {
+					result += quote;
+					position += 1;
+					break;
+				}
+				result += inner;
+				position += 1;
+			}
+			continue;
+		}
+		if (character === ":") {
+			// A `::` cast is never a placeholder: skip both colons.
+			if (sql[position + 1] === ":" || sql[position - 1] === ":") {
+				result += character;
+				position += 1;
+				continue;
+			}
+			const match = /^:[A-Za-z_][A-Za-z0-9_]*/.exec(sql.slice(position));
+			if (match !== null) {
+				const name = match[0].slice(1);
+				if (!(name in parameters) || parameters[name] === undefined) {
+					throw new OperationError(`Missing value for probe parameter ":${name}"`);
+				}
+				result += "?";
+				bound.push(parameters[name]);
+				position += match[0].length;
+				continue;
+			}
+		}
+		result += character;
+		position += 1;
+	}
+
+	return { sql: result, parameters: bound };
+}

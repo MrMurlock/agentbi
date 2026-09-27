@@ -5,8 +5,9 @@
  * Data import will be handled through future API endpoints, not on startup.
  */
 
+import { ConfigLoader, type Config } from "config";
+import { CONFIG_PATH } from "./config-path";
 import { ServiceContext } from "./services/service-context";
-import { getKPILoader } from "./config/kpi-loader";
 
 /**
  * Main server initialization function
@@ -22,14 +23,46 @@ async function main() {
 		await ServiceContext.initialize();
 		console.log("Data-integration service initialized successfully");
 
-		// Load KPI configuration
+		// Load KPI configuration after data/service init completes (never during).
+		// Fail-fast for a broken metric layer, except on a fresh data state with no
+		// configuration at all: that is a warning, not a startup crash.
+		//
+		// This process's own `ConfigLoader`. It never writes — generation happens in
+		// the import script, a different process — so its memoization is just a
+		// cache of the layer this process serves.
 		console.log("Loading KPI configuration...");
-		const kpiLoader = getKPILoader();
-		await kpiLoader.load();
-		const config = kpiLoader.getConfiguration();
-		console.log(
-			`KPI configuration loaded: ${Object.keys(config?.subagents || {}).length} subagents, ${kpiLoader.getAllKPIs().length} KPIs`,
-		);
+		const configLoader = new ConfigLoader(CONFIG_PATH);
+		let loaded: Config | undefined;
+		try {
+			loaded = await configLoader.get();
+			const domains = loaded.domains.length;
+			const kpis = loaded.kpis.length;
+			console.log(`KPI configuration loaded: ${domains} domains, ${kpis} KPIs`);
+			// The six domain files are committed, so `get()` *succeeds* on a layer that
+			// has domains and no KPIs. The both-empty rule below therefore cannot fire
+			// here, and without this line the operator would see "6 domains, 0 KPIs"
+			// with no hint that the layer is machine-only and awaiting a paid
+			// generation run. The rule stays, because it is what keeps the catch live.
+			if (kpis === 0) {
+				console.warn(
+					`Metric layer has ${domains} domain(s) and no KPIs: nothing has been generated yet. ` +
+						"Run `bun run db:ops:import` to generate it (or `--force` to regenerate).",
+				);
+			}
+		} catch (error) {
+			const catalog = await ServiceContext.getDataIntegration()
+				.catalog()
+				.catch(() => []);
+			if (catalog.length === 0) {
+				const reason = error instanceof Error ? error.message : String(error);
+				console.warn(
+					`No data imported yet and KPI configuration is unavailable (${reason}); ` +
+						"starting without a metric layer",
+				);
+			} else {
+				throw error;
+			}
+		}
 
 		// Perform health check
 		const health = await ServiceContext.healthCheck();

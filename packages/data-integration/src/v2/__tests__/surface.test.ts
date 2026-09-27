@@ -82,6 +82,10 @@ const TYPE_ONLY_EXPORTS = new Set([
 	// describe
 	"FieldStatistics",
 	"DatasetDescription",
+	// catalog and non-recording probe
+	"CatalogEntry",
+	"ProbeOptions",
+	"ProbeResult",
 	// engine health
 	"EngineHealth",
 	// config types

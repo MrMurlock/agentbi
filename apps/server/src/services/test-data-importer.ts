@@ -33,6 +33,7 @@ function translateSqliteSchemaToDuckdb(script: string): string {
 	out = out.replaceAll(/DEFAULT\s*\(datetime\('now'\)\)/gi, "DEFAULT current_timestamp");
 	out = out.replaceAll(/CREATE\s+INDEX[\s\S]*?;/gi, "");
 	out = out.replaceAll(/INSERT\s+INTO[\s\S]*?;/gi, "");
+	out = out.replaceAll(/CREATE\s+TABLE\s+/gi, "CREATE TABLE IF NOT EXISTS ");
 	out = out.replaceAll(/,(\s*,)+/g, ",");
 	out = out.replaceAll(/,\s*\)/g, "\n)");
 	return out;
