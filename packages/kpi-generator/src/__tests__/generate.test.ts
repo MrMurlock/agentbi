@@ -635,7 +635,7 @@ describe("dedupe", () => {
 		const data = await seeded();
 		const configRoot = rootWithKPI("revenue_by_channel");
 		const llm = new ScriptedLLM([{ text: fenced([goodKPI()]) }]);
-		const { result } = await run({ llm, configRoot, force: true }, data);
+		const { result } = await run({ llm, configRoot }, data);
 
 		expect(result.written).toEqual([]);
 		const clash = result.skipped.filter((s) => s.kind === "existing-id");
@@ -651,7 +651,7 @@ describe("dedupe", () => {
 		const data = await seeded();
 		const configRoot = rootWithKPI("already_there");
 		const llm = new ScriptedLLM([{ text: fenced([goodKPI()]) }]);
-		await run({ llm, configRoot, force: true }, data);
+		await run({ llm, configRoot }, data);
 
 		expect(prompts(llm, 0)).toContain("already_there");
 		expect(prompts(llm, 0)).toContain("do not re-propose");
@@ -674,7 +674,7 @@ describe("dedupe", () => {
 		const data = await seeded();
 		const configRoot = rootWithKPI("revenue_by_channel", ["comercial", "inventario", "logistica"]);
 		const llm = new ScriptedLLM([{ text: fenced([goodKPI()]) }]);
-		const { result } = await run({ llm, configRoot, force: true }, data);
+		const { result } = await run({ llm, configRoot }, data);
 
 		// The classes that never touch the retry counter inflated exactly the same
 		// way the counted ones did, which is why the once-per-id guard lives on the
@@ -687,27 +687,44 @@ describe("dedupe", () => {
 	});
 });
 
-describe("the trigger", () => {
-	test("does not run when the layer already holds KPIs, and contacts no model", async () => {
+describe("there is no trigger in here", () => {
+	// The guard that used to live here — `kpis.length > 0 && force !== true` — was
+	// removed, not supplemented. These two tests exist to hold that removal in place:
+	// a layer that already holds KPIs is the *normal* state after a successful run,
+	// and a generator that refused to run would make the arrival of new data
+	// invisible. The skip is the import composition's, keyed on a fingerprint of the
+	// derived database; see `apps/server/src/services/generation-marker.ts`.
+
+	test("a layer that already holds KPIs does NOT short-circuit: it regenerates", async () => {
 		const data = await seeded();
 		const configRoot = rootWithKPI("revenue_by_channel");
 		const llm = new ScriptedLLM([{ text: fenced([goodKPI({ id: "new_one" })]) }]);
 		const { result } = await run({ llm, configRoot }, data);
 
-		expect(result.ran).toBe(false);
-		expect(llm.turns).toBe(0);
-		expect(result.written).toEqual([]);
-		expect(result.summary).toContain("already configured");
+		expect(result.ran).toBe(true);
+		expect(llm.turns).toBe(1);
+		expect(result.written).toEqual(["new_one"]);
+		// Regenerating is additive: the KPI that was already there is still there,
+		// so a new data state extends the layer rather than replacing it.
+		const reloaded = await new ConfigLoader(configRoot).get();
+		expect(reloaded.kpis.map((kpi) => kpi.id).sort()).toEqual(["new_one", "revenue_by_channel"]);
 	});
 
-	test("runs again under force", async () => {
+	test("a second call is not cheap by accident: it runs, and it pays", async () => {
+		// The trade this package now makes: idempotence is the caller's job, so a
+		// direct caller who forgets to ask pays for every call it makes. That is
+		// stated in `generate.ts` rather than hidden, because the alternative — a
+		// guard here — is the bug that charged 6 calls per import forever.
 		const data = await seeded();
 		const configRoot = rootWithKPI("revenue_by_channel");
-		const llm = new ScriptedLLM([{ text: fenced([goodKPI({ id: "second_one" })]) }]);
-		const { result } = await run({ llm, configRoot, force: true }, data);
+		const first = new ScriptedLLM([{ text: fenced([goodKPI({ id: "one" })]) }]);
+		await run({ llm: first, configRoot }, data);
+		const second = new ScriptedLLM([{ text: fenced([goodKPI({ id: "two" })]) }]);
+		const { result } = await run({ llm: second, configRoot }, data);
 
+		expect(first.turns).toBe(1);
+		expect(second.turns).toBe(1);
 		expect(result.ran).toBe(true);
-		expect(result.written).toEqual(["second_one"]);
 	});
 
 	test("runs when the layer holds only domains", async () => {
@@ -1012,11 +1029,18 @@ describe("llmAttempts is the cost, llmCalls is the budget", () => {
 		expect(result.llmAttempts).toBe(1);
 	});
 
-	test("a no-op run attempts nothing at all", async () => {
+	test("there is no no-op path in here any more: a call is a run, and it pays", async () => {
+		// The old trigger made this package skip on `kpis.length > 0`, so a layer
+		// holding KPIs produced zero calls. That guard is gone, and with it the only
+		// zero-attempt path this file had. A caller that wants one asks first — the
+		// server's import composition does, against a data fingerprint.
 		const data = await seeded();
-		const { result } = await run({ llm: new ScriptedLLM([{ text: fenced([goodKPI()]) }]), configRoot: rootWithKPI("revenue_by_channel") }, data);
-		expect(result.ran).toBe(false);
-		expect(result.llmCalls).toBe(0);
-		expect(result.llmAttempts).toBe(0);
+		const { result } = await run(
+			{ llm: new ScriptedLLM([{ text: fenced([goodKPI()]) }]), configRoot: rootWithKPI("revenue_by_channel") },
+			data,
+		);
+		expect(result.ran).toBe(true);
+		expect(result.llmAttempts).toBe(1);
+		expect(result.llmCalls).toBe(1);
 	});
 });

@@ -82,7 +82,12 @@ export interface SkippedKPI {
 }
 
 export interface GenerateKPIsResult {
-	/** False when the trigger said no: a config already exists and `force` is off. */
+	/**
+	 * Whether this function did any work. `false` is now produced only by a *caller*
+	 * that decided not to call — the server's import composition, when the data's
+	 * fingerprint matches the marker — because this package no longer skips on its
+	 * own. It is retained so a caller can report a skip through the same shape.
+	 */
 	ran: boolean;
 	/** Ids committed, in commit order. */
 	written: string[];
@@ -113,9 +118,9 @@ export interface GenerateKPIsOptions {
 	/** The one loader for this process: it reads the catalogue and does the writing. */
 	configLoader: ConfigLoader;
 	llm: LLMClient;
-	/** Re-run generation even though a config already exists. */
-	force?: boolean;
-	/** Retries per candidate, *after* the first attempt. Default 2, so 3 attempts. */
+	/**
+	 * Retries per candidate, *after* the first attempt. Default 2, so 3 attempts.
+	 */
 	maxRetries?: number;
 	/** Global LLM budget for the whole run. Default 30. Distinct from `maxRetries`. */
 	maxCalls?: number;
@@ -326,6 +331,29 @@ function abandon(feedback: readonly OutstandingFailure[], deps: DomainDeps, note
 	}
 }
 
+/**
+ * Propose KPIs per domain, execution-validate each candidate against the real data,
+ * retry the failures with the engine's own messages, and write what returns rows
+ * through `ConfigLoader.write`.
+ *
+ * ## This function has no trigger, and is not idempotent
+ *
+ * **Calling it costs money, and calling it twice costs twice.** It runs when asked
+ * and pays for every call it makes. There is no guard here, and there used to be one
+ * — `kpis.length > 0 && force !== true` — which was removed rather than supplemented,
+ * for two reasons: it could not record that a run had *happened*, so a dataset the
+ * model cannot certify was charged again on every import (6 calls, ≈70k prompt
+ * tokens, ≈10 min, indefinitely); and after any successful run the layer holds KPIs,
+ * so that guard would have **blocked** regeneration when new data arrived.
+ *
+ * **So if you need it to run at most once per data state, you must ask first.** The
+ * one caller that does is the server's import composition, which fingerprints the
+ * derived database and compares it with a marker — see
+ * `apps/server/src/services/generation-marker.ts`. That decision needs a filesystem
+ * and an application path, which this package may not have: its own `surface.test.ts`
+ * asserts production modules import nothing outside `config`, `data-integration` and
+ * `@langchain/openai`. A second caller must make the same check, or accept the bill.
+ */
 export async function generateKPIs(options: GenerateKPIsOptions): Promise<GenerateKPIsResult> {
 	const maxRetries = options.maxRetries ?? DEFAULTS.maxRetries;
 	const maxCalls = options.maxCalls ?? DEFAULTS.maxCalls;
@@ -346,20 +374,13 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 	const decided = new Set(configured);
 	const knownDomains = new Set(config.domains.map((domain) => domain.id));
 
-	// The trigger. A config that already holds KPIs means generation has run;
-	// without `force` this is a no-op and no LLM is contacted. The knowledge-map
-	// marker that used to carry this state is gone, so the config itself is the
-	// marker now.
-	if (config.kpis.length > 0 && options.force !== true) {
-		return {
-			ran: false,
-			written: [],
-			skipped: [],
-			llmCalls: 0,
-			llmAttempts: 0,
-			summary: `Generation skipped: ${config.kpis.length} KPI(s) already configured (pass --force to regenerate)`,
-		};
-	}
+	// There is deliberately no trigger here. The JSDoc above says what that costs a
+	// caller; this comment says why the guard went, because that is a fact about the
+	// code rather than about the caller. The old condition was
+	// `kpis.length > 0 && force !== true`: it could not record that a run had
+	// happened, so an empty result was charged for again on every import, and after
+	// any successful run it would short-circuit and block regeneration when new data
+	// arrived. The skip now belongs to whoever owns the application's data directory.
 
 	// The context is built once, before the first call, and reused for every
 	// domain and every retry. Both bounds must be passed: `describe` throws when

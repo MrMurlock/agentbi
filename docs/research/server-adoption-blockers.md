@@ -258,6 +258,9 @@ a future reader needs.
 | `AGENTS.md` Env | "`db:ops:import` needs an LLM for discovery: `GOOGLE_API_KEY` (Google GenAI, `gemini-3.8-flash`) takes precedence; otherwise `LLM_MODEL` drives Ollama" | needs **`OPENCODE_API_KEY`**, for the OpenCode Zen endpoint (`packages/kpi-generator/src/llm.ts:79-82`). `GOOGLE_API_KEY` and `LLM_MODEL` are not consulted by this path at all. | the provider was replaced in slice 4/5 |
 | `AGENTS.md` KPI config | the whole layout description: `options.yaml`, `generated/`, `knowledge-map.yaml`, `KPILoader`, `src/config/kpi-loader.ts`, `reload()`, the default-path lookup | `domains/<id>.yaml` (6 committed) + `kpis/<id>.yaml` (machine-written, empty on arrival); read and written by `ConfigLoader` in `packages/config`; **no `reload`, no default path, no singleton** | the whole surface moved and was collapsed |
 | `AGENTS.md` KPI config | "`db:ops:import` … triggers the discovery pipeline … a second import is a no-op **while `config/kpis/generated/knowledge-map.yaml` exists**. Delete that marker … to re-run" | the trigger is `config.kpis.length > 0 && force !== true` (`packages/kpi-generator/src/generate.ts:353`); the marker is gone; `bun run db:ops:import --force` regenerates | the marker was the old guard |
+| `AGENTS.md` Conventions | "`bun --filter=<pkg> test` is the package's tests" | it silently runs **every** workspace test file (339/26) unless `run` is written; `AGENTS.md` already documents the trap at §4.5 | the bare-filter form is a repo-wide sweep, not a filtered run |
+| `AGENTS.md` Conventions | "Every package declares `\"types\": [\"@types/bun\", \"node\"]` — `apps/server` included" | it names `tsconfig.json`'s `compilerOptions.types`, and the server's actual value, `["node", "bun"]` | `package.json`'s `types` is the *entry point*, a different field; the server's is `["node", "bun"]`, and it became load-bearing when the last bare-`"bun"` import went with `infra/config/resolve.ts` |
+| `AGENTS.md` KPI config + `docs/CONTEXT.md` | "the trigger is `config.kpis.length > 0 && force !== true` … a layer that already holds KPIs is a no-op" | a **data fingerprint**: `sha256` of the database the import just wrote, against `apps/server/data/generation-marker.json` | the old guard could not record that a run happened (6 calls, ≈10 min, per import, for a dataset the model cannot certify) **and** would have blocked regeneration when new data arrived. §6.4 |
 | `AGENTS.md` Conventions | "data-integration … maps `@/*` to `src/*` (resolved by Bun's tsconfig-paths support)" | the alias is declared and used by **0 files** | §2 |
 | `docs/PROJECT.md` Problem/In-scope/Constraints/Status/Priorities | the knowledge-map + certification model, the "golden reference" KPI set, `verify-discovery.ts`, `docs/specs/auto-kpi-discovery.md`, `docs/tasks/auto-kpi-discovery/` | generation via `packages/kpi-generator` behind `ConfigLoader.write`; the layer is **machine-only and may be empty**; the spec, the 7 tasks and the verification script are deleted | deleted / replaced |
 | `docs/CONTEXT.md` Ubiquitous language | "hand-written (golden reference, id-protected) or discovered (LLM-proposed, deterministically certified)" | machine-written only; provenance is required, and an existing id is a **skip** in the generator while `write` overwrites | deleted |
@@ -348,10 +351,14 @@ not get wrong:
   during generation only. The execution above is a *validation* step, not a serving path, and it is
   the reason the layer can be committed at all while still having no query surface.
 
-### 6.4 A generation run that writes nothing is not idempotent
+### 6.4 Decided: a run that writes nothing is idempotent, keyed on a data fingerprint
 
-The trigger is `config.kpis.length > 0 && options.force !== true`. Measured on this tree against a
-`/tmp` copy of the real config root, with a scripted `LLMClient` and a real in-memory DuckDB:
+**This was an open question and is now closed.** It is recorded as a decision rather than left
+hanging, because an open question that has been answered is worse than one that was never written —
+a future reader would otherwise re-litigate it or, worse, assume the old rule still holds.
+
+**The problem, measured.** Under the old trigger (`config.kpis.length > 0 && force !== true`) a run
+that wrote nothing left the layer empty, so the next `db:ops:import` paid for the whole run again:
 
 | Run | State on arrival | `ran` | Written | LLM calls |
 |---|---|---|---|---|
@@ -361,19 +368,127 @@ The trigger is `config.kpis.length > 0 && options.force !== true`. Measured on t
 | 4 | 6 domains, 0 KPIs, proposes nothing | `true` | 0 | 6 |
 | 5 | same, again | `true` | 0 | **6** |
 
-Runs 1–3 are the intended behaviour and are exactly right: the empty layer generates, a second import
-is a true no-op that contacts no provider, `--force` reopens the guard.
+Runs 4–5 were the finding: **6 calls, ≈70k prompt tokens, ≈10 minutes, per import, indefinitely**, and
+"never tried" was indistinguishable from "tried forty times".
 
-**Runs 4–5 are the finding.** A run that *fails to write anything* leaves the layer empty, so the next
-`db:ops:import` regenerates — and every one of those is a **paid call**, up to `maxCalls` (30) per
-import. A dataset the model cannot certify is therefore billed on every import, silently, and the
-operator sees a `Generation wrote no KPI` warning each time.
+**The decision.** Generation now runs **at most once per data state**, decided by the server's import
+composition from a `sha256` fingerprint of the database the import just wrote, recorded in
+`apps/server/data/generation-marker.json` beside it.
 
-**To decide:** whether the guard should be "the layer holds KPIs" (current, correct for the normal
-case) or "generation has been attempted for this data state" (a separate persisted marker, which is
-what the deleted `knowledge-map.yaml` used to be). The card chose the former to delete a file; a
-task that cares about cost may revisit it. **This is a cost decision with a real bill attached and no
-test currently distinguishes the two designs.**
+Three consequences, none of them optional, all of them deliberate:
+
+1. **The fingerprint replaced the old guard; it did not supplement it.** Keeping `kpis.length > 0`
+   alongside it would have been actively wrong: after any successful run the layer holds KPIs, so that
+   guard would short-circuit and **block regeneration when new data arrived** — the one case
+   generation exists to serve. It is removed from `generate.ts`, and `generateKPIs` no longer has a
+   `force` option, because it no longer has a trigger. It is a worker: it runs when asked and pays for
+   every call it makes.
+2. **An empty result is sticky; no result at all is not.** The rule turns on the difference the result
+   type already carries, and it is stated on the exact field rather than re-derived from `skipped`, so
+   it cannot drift from the number the marker reports:
+
+   | | meaning | marker? |
+   |---|---|---|
+   | `llmCalls > 0`, `written === 0` | the model ran and certified nothing | **written** — sticky |
+   | `llmCalls === 0`, `llmAttempts > 0` | every call failed in transport | **not written** |
+   | `llmAttempts === 0` | nothing was even attempted | not written, by the same condition |
+
+   **The transport case is the exception, and it is the one that would have hurt.** A run where every
+   call failed has generated *nothing* and decided *nothing*, so there is no result to be sticky about.
+   Making it sticky would let a wrong `OPENCODE_API_KEY` make itself permanent: the operator fixes the
+   key, re-runs the import, and the marker says the data has been seen — so nothing happens, and only
+   `--force` recovers. A configuration error is not a verdict on the data. The next import is free to
+   try again, and the warning says that is why.
+
+   **A partial result is sticky, deliberately.** `llmCalls > 0` with some domains failing in transport
+   records the marker, because a partial result *is* a result: the loop finished and decided every
+   candidate it reached. The alternative reopens the very loop this marker closes — one chronically-429ing
+   domain would stop any run from ever being recorded, and every import would pay the full price again.
+   The shortfall is not hidden: the marker carries `llmAttempts` and the run's own summary, so the next
+   skip states what the previous run cost.
+
+   For the sticky case, the trade stands: a fresh prompt or a new model no longer gets a free attempt on
+   every import. `--force` is the only override, and it is the only way back.
+3. **The false positive is inherent.** A hash of the *file* is not a hash of the *data*:
+   re-exporting the same rows produces different bytes and regenerates. The mitigation is that **every
+   decision is logged with its reason**, so a surprising regeneration is visible rather than mysterious.
+   Making the hash content-aware would mean reading every table — a different, much more expensive
+   decision that was explicitly not taken.
+
+**One sticky class is sticky for a different reason than the others, and the log now has to say
+which.** `complex`, `no-rows` and `schema` are all fixed by **different data** — new rows, a corrected
+column — so their markers clear themselves when the import changes. `bad-response` is the exception: its
+remedy is a **code** change, a better prompt or a different model, none of which alters the database. So a
+`bad-response` marker can sit on unchanged data and block a genuine improvement from ever taking effect
+until someone passes `--force`. That is the same accepted trade as the rest, and `--force` covers it, but
+it is the one case where an operator cannot infer the remedy from the facts, which is why the skip log
+carries the previous run's **summary** and not merely its call count: *"made 3 LLM call(s) and wrote 0
+KPI(s) — Generated across 1 domain(s): 0 accepted, 0 written; 1 skipped (bad-response 1)"* says which
+world this is, and the two need different responses. A counts-only line made them indistinguishable.
+
+**A single malformed response cannot reach the marker**, which is a non-obvious property of how the round
+ladder and the stickiness rule interact. `bad-response` is counted under a synthetic `UNPARSEABLE` id in
+the per-domain attempt map, so the ladder retries it like any other rejection: with the composition's
+defaults (`maxRetries` is not overridden) a single-domain run whose every response is malformed makes
+**three** completed calls before the class is recorded — measured, not assumed. The ladder converts a
+transient formatting glitch into a decision, so by the time `bad-response` reaches the marker it means a
+*sustained* format failure rather than one unlucky response.
+
+A **missing** marker is the one genuinely ambiguous state, and it is disambiguated rather than left to
+guesswork: the decision asks the layer how many KPIs it holds (lazily, and only on this path, so the
+skip path pays nothing). KPIs present with no marker means the marker was **removed** — the signature of
+an accident — and the log says so; an empty layer means this data has never been generated against,
+which is the normal first run. `rm -rf apps/server/data/` costs **one** full run and then records
+normally; deleting only `generation-marker.json` costs the same one run. Both are bounded at one, which
+is the whole improvement over the old behaviour.
+
+**Where the marker is, and why.** `apps/server/data/`, next to the derived database: gitignored by
+construction, the import script's own territory, and it keeps `packages/config` at `{ domains, kpis }`.
+It was considered and rejected inside `config/kpis/`, which works today only because `ConfigLoader`
+reads `domains/*.yaml` and `kpis/*.yaml` and nothing else — that is a convention, not an invariant, and
+operational state does not belong in a tracked config directory.
+
+**Why the composition and not the generator.** The decision needs a filesystem and an application path,
+and `packages/kpi-generator` may have neither: its own `surface.test.ts` asserts that production modules
+import nothing outside `config`, `data-integration` and `@langchain/openai`, so hashing a file there
+would fail a test the package already has. The seam was settled by the dependency boundary rather than
+by taste. The cost is real and worth naming: `generateKPIs` is no longer safe to call twice by accident,
+so a direct caller who forgets to ask pays for every call — and `GenerateKPIsResult.ran: false` is now
+produced by the *caller* rather than by the generator.
+
+**One thing is sticky that arguably should not be.** A run that completes with *every* call failing in
+transport — a wrong API key, say — records a marker like any other, so fixing the key does not by itself
+provoke a retry; `--force` does. The marker records the run's summary, so the cause is visible, and the
+rule was kept because "the run finished and produced nothing" is the decision's own wording. A *crashed*
+hook records **nothing**, so a transient failure is never permanent.
+
+**The byte-stability assumption is guarded, because it is an assumption.** The measurement above shows
+the main file is byte-identical across identical imports *on this DuckDB build*, which is three samples
+and not a file-format guarantee. If a future version writes a timestamp or a non-deterministic page
+order into the header, every import would regenerate and the old behaviour would be silently restored —
+a **cost regression, not a correctness one**, and one that would otherwise be visible only by reading the
+log closely. So the marker also records the file's **size**, which is free (the bytes are already in
+memory to be hashed) and makes the case self-diagnosing: *same size, different hash* can only be a
+non-byte-stable write, and the log says exactly that and adds that generation is being re-paid for
+without a reason; a *different size* is the data really having changed, and says nothing more. This turns
+"somebody must watch DuckDB's header" into a condition the log reports on its own.
+
+**What was measured to make this work at all.** A file hash is only usable if the file is byte-stable.
+On this DuckDB build, a main database file written from identical input is **byte-identical** across
+repeated writes into the same path — three consecutive imports produced the same sha256. The `.wal`
+beside it is the opposite: it is left behind and **grows on every import** (4,284 → 8,168 → 12,052 bytes
+across three identical imports) and is never checkpointed away. So the fingerprint deliberately reads
+the **main file only**; hashing the `.wal` would make every run differ and regenerate forever, which is
+the bug this closes. Both facts are pinned by tests in
+`apps/server/src/services/__tests__/generation-marker.test.ts`.
+
+**The failure mode to know about: `rm -rf apps/server/data/`.** That directory is gitignored and a
+plausible "clean up", and deleting it deletes the marker along with the database. Nothing breaks — the
+next import finds no marker, generates, pays for one full run, records a marker, and skips from then on.
+That is the correct outcome for a fresh state and the wrong one for an operator who meant only to
+delete a database, so the log distinguishes the two (see above) rather than failing. The cost of the
+mistake is **one run, not a loop** — which is the whole improvement over the old behaviour, where the
+same accident cost a run per import, indefinitely.
 
 ### 6.5 Two superseded ADRs, and what a supersession mark owes the reader
 

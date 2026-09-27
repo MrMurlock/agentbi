@@ -5,9 +5,18 @@
  * operational schema SQL, then ingests each sheet of the XLSX export as a durable
  * base reference whose id matches the table name. Re-running overwrites id-stably.
  *
- * After a successful import the KPI generator is invoked once. It is a no-op while
- * the layer already holds KPIs, and `--force` re-runs it. Generation failure never
- * fails the import.
+ * After a successful import the KPI generator is invoked **at most once per data
+ * state**. Whether it runs is decided here, by the composition, from a fingerprint of
+ * the database this import just wrote: the same bytes means a run already happened,
+ * so nothing is paid for, and a run that wrote nothing is recorded so the next
+ * import over the same data skips rather than paying again. `--force` overrides both.
+ *
+ * The old trigger was "the layer already holds KPIs", which could not record that a
+ * run happened — so a dataset the model cannot certify cost 6 calls and ≈10 minutes
+ * on *every* import, indefinitely. It was also removed rather than kept alongside
+ * the fingerprint, because it would have blocked regeneration when new data arrived.
+ *
+ * Generation failure never fails the import.
  *
  * This process constructs its **own** `ConfigLoader`: it reads the domain
  * catalogue with it and writes the generated KPIs through it, and it is the only

@@ -149,8 +149,55 @@ Committed to `docs/research/server-adoption-blockers.md` (**must be committed** 
 1. **Tool surface to rebuild.** `GetKPIListTool(configLoader).list(domain?): Promise<KPIListEntry[]>` — `list` **must** be async, or it re-opens the two-memo staleness hole. `QueryKPITool(configLoader, data, …).query(kpiId, parameters)`, formatting via **a formatter equivalent to the deleted `KPIResultFormatter` — 7 output formats — which does not exist in the repo and must be rewritten**, not "the existing" one. The parameter validator is likewise deleted: `ParameterSubstitution`'s injection-prevention and type checks must be rebuilt, and the bag must be **exact**. One identifier field — a readable slug already *is* the name. `KPIListEntry = { id, name, description, outputFormat, domain, parameters: { name, type, required, values?, default? }[] }`; `parameters` is `[]`, never undefined. Shape reference: `packages/config`'s committed fixture. `queryKPIToolSimple` is not to be rebuilt. Tools take the `ConfigLoader`, never a snapshot.
 2. **Composition point.** `main.ts` constructs the single `ConfigLoader`, awaits `get()`, then constructs and wraps both tools.
 3. **Memoization caveat.** The first HTTP route that triggers generation in-process makes one process *both*. `write` updates the memo, so the common case is correct **provided that route receives the same injected loader**; it must not construct its own and must not add a TTL. If out-of-process config edits ever matter, that is the moment to add `reload`.
-4. **Empty-result idempotence — user decision: fingerprint the input data, sidecar marker.** Three things to carry: the fingerprint **replaces** `kpis.length > 0` as the skip condition, not supplements it, because keeping both would let the old guard block regeneration when new data arrives — the case the fingerprint exists to serve. An empty result becomes **sticky for that data**, a real behaviour change, since today a fresh prompt or model gets another attempt on every import; `--force` remains the override. And the false positive is **inherent, not a later bug**: a hash of the *file* is not a hash of the *data*, so re-exporting the same rows regenerates — the mitigation is that the skip/regenerate decision is logged with its reason. The marker belongs in `apps/server/data/`, next to the derived database: gitignored by construction, the import script's own territory, and it keeps `packages/config` at `{ domains, kpis }`. Inside `config/kpis/` it would work today (`ConfigLoader` reads only `domains/*.yaml` and `kpis/*.yaml`) but would put operational state in a **tracked** config directory behind a convention rather than an invariant.
-5. **The lost capability**, named: `KPIQueryTool`, `ParameterSubstitution`, `KPIResultFormatter` — deleted, not unwired.
+4. **The lost capability**, named: `KPIQueryTool`, `ParameterSubstitution`, `KPIResultFormatter` — deleted, not unwired.
+
+## Landed after the six slices: empty-result idempotence
+
+**Chosen by the user and implemented: a data fingerprint replaces the trigger.** The old condition
+`config.kpis.length > 0 && force !== true` was **removed, not supplemented** — keeping both would have
+let the old guard block regeneration when new data arrives, the case the fingerprint exists to serve.
+`generateKPIs` now has no `force` option and no trigger at all: it is a worker that runs when asked and
+pays for every call it makes.
+
+The decision lives in the server's import composition, not the generator, because it needs a filesystem
+and an application path and `packages/kpi-generator` may have neither — its own `surface.test.ts`
+asserts production modules import nothing outside `config`, `data-integration` and `@langchain/openai`.
+The marker is `apps/server/data/generation-marker.json`, beside the derived database: gitignored by
+construction, and it keeps `packages/config` at `{ domains, kpis }`.
+
+Three consequences, all deliberate. The **false positive is inherent** (a hash of the file is not a hash
+of the data, so re-exporting the same rows regenerates) and is mitigated by logging every decision with
+its reason. **Stickiness is conditional on a result existing at all**, on the exact field
+`llmCalls` — calls that *completed* — which is the same number the marker reports: a run that ran and
+certified nothing is **sticky** (`--force` is the only override), while a run where **no call completed**
+records nothing, so a wrong `OPENCODE_API_KEY` cannot make itself permanent. A *partial* result is
+sticky, since a partial result is a result and the marker carries the attempt count and summary. A
+**crashed** run records nothing either.
+
+Measured to make it work: a DuckDB main file written from identical input is **byte-identical** across
+repeated writes, so the hash is a stable proxy — while the `.wal` beside it **grows on every import**
+(4,284 → 8,168 → 12,052 bytes over three identical imports) and is never checkpointed, so the
+fingerprint reads the main file **only**. Hashing the `.wal` would make every run differ and regenerate
+forever, which is the bug this closes.
+
+The byte-stability claim above is a **measurement on one DuckDB build, not a file-format guarantee**, so
+the marker also records the file's **size** — free, since the bytes are already in memory to be hashed.
+It makes a suspected regression self-diagnosing instead of visible only by reading the log closely:
+*same size, different hash* can only be a non-byte-stable write, and the `data changed` reason says so
+and adds that generation is being re-paid for without a reason; a *different size* is the data really
+having changed. The failure mode it guards is a **cost regression, not a correctness one**.
+
+Writing the marker is a **cache write and must never fail the write that succeeded**. An unwritable
+marker path — a read-only mount, a permissions change, `apps/server/data/` existing as a file — leaves
+the KPIs on disk and the import **successful**, and warns that **the loop is back**: nothing was
+recorded, so the next import over the same data pays for a full run again and every one of those ends
+the same way. The only failure mode that legitimately fails the import is the **import** throwing, which
+propagates with no fingerprint, no marker and no generation.
+
+Full reasoning, the measured cost that motivated it, the `bad-response` asymmetry (the one sticky class
+whose remedy is a code change rather than different data, and why the skip log carries the previous
+run's summary), the round ladder's role in converting a transient into a decision, and the
+`rm -rf apps/server/data/` failure mode: `docs/research/server-adoption-blockers.md` §6.4.
 
 ## Delivery slices — all six landed
 
