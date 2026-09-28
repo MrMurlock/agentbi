@@ -1,599 +1,612 @@
-# Run the generation gate on boot, and lay `apps/server` out by responsibility
+# Generate the layer once at boot — domains first, then KPIs — and delete the fingerprint
 
 - Status: Shaping
-- Classification: **structural.** Nine production modules and a dead barrel become eight modules
-  and two entry points, organized by what changes for what reason instead of by upstream package;
-  every `import.meta.*`-derived runtime path is removed; and the process that reads the metric
-  layer becomes the process that may write it.
+- Classification: **architectural.** The trigger becomes a one-bit presence flag, generation moves
+  to the boot path and to two stages, the metric layer loses its committed artefacts, and
+  `packages/config` and `packages/kpi-generator` each gain public surface.
 
 ## Outcome
 
-**One module owns "import, decide, pay," and one owns the boot order.** The gate runs
-*import (CLI only) → decide → build the client → generate → record*. The boot runs the gate, reads
-the layer **once, after it**, then serves. So the paid step exists in exactly one place with exactly
-one trigger policy, and *"fingerprint the database **after** the import writes it"* is enforced
-inside the module that does both — not by two call sites remembering.
+**The layer is generated once, against a fixed database, and never again.** `boot` reads the layer
+and, if it is empty, generates the **domain catalogue** first and the KPIs second, then writes a
+`generated.log` whose *existence* is the whole trigger. The `sha256` fingerprint over the DuckDB
+main file, the versioned marker, the size diagnostics and the corrupt-marker recovery are deleted
+and **do not come back**.
 
-**Responsibilities are separated by cost class and change reason, not by upstream package.** Engine
-lifecycle, dataset ingestion, the paid generation step, and the path statements become four modules
-under a boot module, launched by an entry point. The server gains **no new package dependency
-edge**: `server → {config, kpi-generator, data-integration}` already exists
-(`import-composition.ts:45-48` imports all three).
+Settled, not gaps:
 
-**Non-goal: this is not a container.** No Dockerfile, no bundler, no `Bun.serve`, no HTTP route.
-"Continue serving" means *hold the resolved state, stay alive, answer SIGTERM*. The SvelteKit
-frontend is a separate application and image; nothing here serves it and nothing here obstructs it.
+- **New data never regenerates.** The schema is fixed and rows are only added on top, so a KPI that
+  exists and works keeps working.
+- **A wrong `OPENCODE_API_KEY` becomes permanent** — the log is written on a throw too. Recovery is
+  `rm generated.log` plus clearing `kpis/`, or `--force-gen`.
+- **A crash mid-run is recoverable by the operator** from the backup, so no ceremony is built to
+  prevent it.
+
+**The layer root is untracked and stays that way.** `apps/server/.gitignore:35` already ignores
+`config/`; `44fc1e7` removed the config files, `abd8c89` untracked the folder, and
+`git ls-files apps/server/config` is empty. `domains/` is **generated**. No committed artefact exists
+in the root, so **no gitignore work exists** and none is added.
+
+**Non-goals:** no HTTP server, no bundler, no Dockerfile, no agent or tool surface, **no fingerprint
+in any form**, and **no discussion of the `packages/config` memo divergence** — permanently out of
+scope, and no "memo equals disk" claim appears anywhere in this card.
+
+## The invariant that replaces the old one
+
+> **The database is fixed. Its schema never changes. Data is only ever added on top of the same
+> initial dataset.**
+
+The fingerprint existed to answer *"is the data different from last time?"* — a question this design
+never asks. Generation is a one-shot reaction to *"is the layer empty?"* The probe at generation time
+(`probe.ts:63-72`, bar `rowCount > 0`) is a one-time admission test, not a standing guarantee, which
+was already true and is now load-bearing.
 
 ## Scenarios
 
-- Given a resolved metric-layer root and a data file whose fingerprint matches the recorded marker,
-  when the process boots, then generation is **not** run, **no LLM client is constructed**,
-  `OPENCODE_API_KEY` is never read, and the layer is read once and held.
-- Given a data file with no marker, when the process boots, then the gate asks the layer how many
-  KPIs it holds (to tell a removed marker from a fresh clone), runs the generator, records the run,
-  and the serving read **returns the KPIs just written** — with no reload, because the gate and the
-  boot share one `ConfigLoader` and `write()` resets the memo.
-- Given `OPENCODE_API_KEY` absent or empty and a data state that *needs* generation, when
-  `db:ops:import` or a boot runs, then the client is constructed *after* the decision and *inside*
-  the gate's failure isolation, so the throw becomes a warning on **stderr**: **no marker
-  recorded**, the import and the layer read both succeed, and **the next import and every
-  subsequent boot over this same data re-attempt the full ~10-minute run** — which the warning says
-  out loud. See *Exit code and the re-pay*.
-- Given a data file that does not exist yet and no marker, when the gate runs, then it reports it
-  cannot fingerprint and generates anyway — a warning, never a failure. (But see *The fail-open
-  chain*, which is why the path is pinned by location, not only by consistency.)
-- Given the import, when `db:ops:import` runs, then it hands the schema and workbook paths to the
-  same gate, which imports, decides, and pays in that order. `--force` and the boot's
-  `KPI_GENERATION_FORCE` feed **one** value, so an operator has the same escape hatch from both
-  entry points.
-- Given a layer that is both-empty (`get()` throws), when the process boots, then it warns and
-  starts; given a layer that fails to read while the catalog is non-empty, then it still fails
-  fast. Both behaviors survive verbatim.
+- Given a root that already holds KPIs, when the process boots, then generation is **not** run, no
+  LLM client is constructed, `OPENCODE_API_KEY` is never read, and the layer is read once and held.
+- Given a root with no catalogue, when the process boots, then Stage A proposes the catalogue (count
+  from `conf.yaml`, names optional), `writeDomains` commits it whole, Stage B proposes KPIs over
+  exactly that catalogue, and `generated.log` is written.
+- Given an empty root **and** a `generated.log`, when the process boots, then nothing is generated —
+  the no-loop case.
+- Given `--force-gen`, when the process boots, then `domains/` and `kpis/` are **both** backed up and
+  cleared, the whole layer is regenerated, and the log is rewritten. The **user** restores from the
+  backup if the run fails.
+- Given generation that **throws**, when the process boots, then the throw **does not fail the boot**:
+  the layer is served as it stands, the log records the error, and the backup is on disk untouched.
+- Given `policies`-free hand-cleared `kpis/` with the log deleted, when the process boots, then
+  generation is **skipped** — step 5 fires before the log is consulted. See *Manual regeneration*.
+- Given a future tool that needs the data layer or the metric layer, when it asks, then
+  `getDataLayer()` / `getConfigLoader()` return **the same objects the generator used**.
 
-## Constraints
+## Boot order
 
-- **Measured behavior that must not change**, and the case-by-case ledger that guards it, are in
-  **Protection**. That section is the single home of every count in this card.
-- **One CLI behavior change is accepted, and it is a fix, not a move.** `import-ops-data.ts:60`
-  builds the LLM client *before* the composition and *outside any catch*, so a missing key aborts
-  `db:ops:import` with exit 1 **before the import runs**. Inside the gate, the import runs,
-  generation warns, no marker is recorded, and the CLI exits **0** — which is what the module's own
-  rule already says, and which the eager construction violated. Cost: *Exit code and the re-pay*.
-- **Sequential only, never `Promise.all`.** `DuckDBStructuredEngine` shares one `DuckDBConnection`
-  with no mutex.
-- **The marker stays in the app.** It cannot move into `packages/kpi-generator`, whose
-  `surface.test.ts:74-88` fails any `node:fs` import there: it is application policy over an
-  application path.
-- **`ConfigLoader`'s constructor must stay I/O-free** (`config-loader.ts:216-221` is an empty-string
-  check plus an assignment; the memo is set only inside `get()`, `:229-239`). The step-3/step-5
-  argument rests on it, and it is **currently unasserted**; slice 2 adds the case.
-- **Out of scope, not deferred-and-forgotten:** the bundler choice, the Dockerfile, the Hono
-  server, the SvelteKit frontend, the `data_example/` **gitignore** question (distinct from the
-  tracked-ness fact below, which *is* in scope as a design input), and the `otel-collector` compose
-  defect.
+```
+1. root    ← CONFIG_ROOT env, else the default; created if absent
+2. open the data-integration instance          keep the instance; publish it
+3. new ConfigLoader(root)                      keep the instance; publish it
+4. get()  → the layer into memory, memo populated
+5. kpis.length > 0      → skip generation, go to 7
+6. kpis.length === 0
+     generated.log exists → skip generation, go to 7          ← the no-loop case
+     absent              → back up domains/ + kpis/; clear both
+                          → Stage A (writeDomains) → Stage B
+                          → write generated.log, success or throw
+7. serve. config + data-integration are the SAME objects the generator used
+```
 
-## Boot order, stated unambiguously
+**First lines of boot: the absolute resolved root**, and after the generation decision, the backup
+path if one was taken. One line, observability only.
 
-The user's phrase *"create configloader instance, reads config from ENV or default"* resolves the
-**root path**, not the contents. Reading contents there would memoize an empty layer and then serve
-it after generation wrote 29 KPIs — the exact stale-memo fear that made reload worth debating. The
-ordering dissolves that fear instead of solving it.
+**No shutdown after generating, and no restart fallback.** `ConfigLoader.write()` assigns `this.memo`
+on both exits — `config-loader.ts:334` on success, `:330` on a partial commit — so the read at step 7
+returns what the run committed, with no reload. The *equality* between memo and disk is not a claim
+this card makes. `generateKPIs` writes only through the loader (pinned by
+`packages/kpi-generator`'s `surface.test.ts`), so there is no second writer.
 
-| # | Step | Touches disk? | Notes |
-|---|---|---|---|
-| 1 | Resolve the paths from ENV or default | no | strings only |
-| 2 | Open the data-integration instance | yes | `strictEngines: true` — **Chroma must be up** |
-| 3 | Construct `ConfigLoader(metricLayerRoot)` | **no** | the invariant above |
-| 4 | Run the gate: *import (CLI only) → decide → build the client → generate → record* | yes | |
-| 5 | `get()` the layer, once | yes | **this** is the read; step 3 resolved a path only |
-| 6 | Health check, then serve | yes | register SIGTERM/SIGINT, stay alive |
+**Manual regeneration is two deletions, not one.** Deleting `generated.log` alone does **not**
+regenerate a populated layer, because step 5 short-circuits before the log is read. The normal path is
+`rm generated.log && rm -r kpis/*` — or `--force-gen`, which does both. Stated plainly because the
+one-deletion version is the obvious guess and it silently does nothing.
 
-**Why the step-5 read is not stale even though step 4 may have read the layer first.** The gate's
-no-marker branch calls `layerKpiCount` → `get()`, which populates the memo *before* generation
-writes. That is safe because generation writes through **the same loader** (`generateKPIs` may only
-write via `configLoader.write`, pinned by `surface.test.ts`), and `write()` leaves the memo equal to
-post-commit disk including after a partial commit. This part is **testable**, and is tested: a
-counting fake loader asserts the post-generation read reflects the write, with no reload.
+### The `get()` triage
 
-**What is served when the pipeline is skipped or fails.** The layer as it stands: `domains: 6,
-kpis: N`, N ≥ 0. `N === 0` is a warning naming `OPENCODE_API_KEY` and the recorded zero-KPI run, not
-a crash; both-empty warns and starts. The residual cost of no-reload, stated: if a human edits the
-YAML between steps 4 and 5, the server serves the memo, not the edit — now intentional, because the
-serving view is the one the gate just reconciled.
+`get()` (`:229-239`) catches **every** `readConfig` failure and leaves `this.memo === null`.
+`readConfig` throws for at least nine causes: a missing root (`:164`), both-empty (`:171`), a YAML
+parse failure (`:102`), an invalid domain file (`:115`), a duplicate domain id (`:120`), an invalid
+KPI file (`:139`), a duplicate KPI id (`:144`), cross-file consistency (`:184`), and SQL validation
+(`:196`). So `null` does **not** imply the both-empty predicate.
 
-**The process continues serving.** Exiting after a successful boot would put a `restart: always`
-policy into a loop that re-runs the pipeline 10 minutes later for nothing, and would defeat the
-SIGTERM handler `main.ts` already registers. Exit-and-restart would be right only if boot were a
-separate **init container** from the serving container — a compose change, and compose has no app
-service today.
+**Triage, and it is the app's whole cold-start policy: the both-empty throw ⇒ cold start; every
+other `get()` throw ⇒ fail fast, naming the cause.** The fail-fast branch matters beyond tidiness: a
+non-both-empty throw that fell through to cold start would reach `writeDomains` with `kpis: []`
+seeded over a root that holds KPIs, and the memo would under-report the layer for the life of the
+process. **The app distinguishes the two by message**, since `packages/config` keeps its contract and
+only the app changes what the both-empty case means.
 
-**Deployment precondition, not a blocker.** The marker sits beside the db, so on a **shared volume**
-a second replica reads the first replica's marker and skips: boot-time generation is coherent there.
-It is incoherent only with a **per-replica private db**, which is not a deployment anyone would
-choose. The gate's log line already names the marker path, so a replica that skips says which marker
-it read.
+## Resolved paths
 
-## Resolved paths: every default, stated
+| Path | Source | Default |
+|---|---|---|
+| layer root | `CONFIG_ROOT` | `join(base, "config", "kpis")`, `base` = cwd. **Created if absent.** |
+| data file | `DUCKDB_PATH` | `join(base, "data", "bi.db")`, passed **explicitly** into `DataIntegration` as `structured.databasePath` |
+| import schema | `OPS_SCHEMA_PATH` | **none in app code** — the package script supplies one |
+| import workbook | `OPS_EXCEL_PATH` | **none in app code** — the package script supplies one |
 
-`resolvePaths(env = process.env, base = process.cwd())` is the app's **sole** source of these paths
-from slice 2 onward — no second derivation survives, in the gate or anywhere else.
+`CONFIG_ROOT` and `DUCKDB_PATH` go into `apps/server/.example_env` together; `DUCKDB_PATH` is
+currently absent while every other key is present. **`CONFIG_ROOT` does not exist ⇒ create it.** That
+is the entire policy; there is no guard, no window analysis and no expected-id variable. A mistyped
+path gets a fresh layer, which is visible in the boot log's root line.
 
-| Path | ENV | Default | Notes |
-|---|---|---|---|
-| metric-layer root | `METRIC_LAYER_ROOT` | `join(base, "config", "kpis")` | `base` is the app root; equals today's `config-path.ts` result when cwd is `apps/server` |
-| data file | `DUCKDB_PATH` | `join(base, "data", "bi.db")` | **passed explicitly** into `DataIntegration` as `structured.databasePath`, so app and engine cannot disagree |
-| import schema | `OPS_SCHEMA_PATH` | **none in app code** — below | the package script supplies one |
-| import workbook | `OPS_EXCEL_PATH` | **none in app code** — below | the package script supplies one |
-
-`base` is a parameter, not a hidden path. Taking it as an input is what makes a default a *value*
-the tests can assert (`"data/bi.db"`) rather than an accident of where the test runs.
-
-**The two import inputs: no default in app code, one in the script.** **`data_example/` is
-untracked** — `git ls-files data_example` is empty and `git check-ignore` finds no rule, so a fresh
-clone does not have it. It is operator-supplied, and a default inside `apps/server` would point at a
-directory a fresh clone does not have. `apps/server/data_example` does not exist either, so a
-cwd-relative `./data_example/schema.sql` resolves to nothing and reproduces exactly the
-unreadable-workbook failure `trigger:21` pins as **propagating**. The four byte-identical wrong
-literals in `import-composition.ts:96-97` and `test-data-importer.ts:17-18` are **deleted, not
-relocated**.
-
-The default moves into the **`db:ops:import` package script**, in the only form that preserves the
-operator's positional arguments (all three forms measured on Bun 1.3.10):
+**The import inputs have no default in app code.** `data_example/` is untracked and unignored, so a
+fresh clone does not have it, and `apps/server/data_example` does not exist. The four byte-identical
+wrong literals in `import-composition.ts:96-97` and `test-data-importer.ts:17-18` are **deleted, not
+relocated**. The default moves into the package script, keeping the existing `bun run` form so the diff
+stays to the two variables (both `bun` and `bun run` work here; the current script is
+`"bun run src/scripts/import-ops-data.ts"`):
 
 ```jsonc
-"db:ops:import": "OPS_SCHEMA_PATH=${OPS_SCHEMA_PATH:-../../data_example/schema.sql} OPS_EXCEL_PATH=${OPS_EXCEL_PATH:-../../data_example/ops_db_export.xlsx} bun src/scripts/import-ops-data.ts"
+"db:ops:import": "OPS_SCHEMA_PATH=${OPS_SCHEMA_PATH:-../../data_example/schema.sql} OPS_EXCEL_PATH=${OPS_EXCEL_PATH:-../../data_example/ops_db_export.xlsx} bun run src/scripts/import-ops-data.ts"
 ```
 
-Bare literals in the script **fail**: `bun run db:ops:import a.sql b.xlsx` appends, so argv becomes
-`[<default1>, <default2>, "a.sql", "b.xlsx"]` and a positional parser reads the **defaults** —
-the operator's paths are silently ignored. `${1:-default}` **fails** the same way: `$1` is not bound
-to the args `bun run` appends. The `VAR=${VAR:-default} bun …` form **works**: argv is exactly what
-the operator passed, the default applies only when the variable is unset, and an operator-supplied
-`OPS_SCHEMA_PATH` wins. Measured with and without positionals, and with `--force` alone.
+Bare literals in the script **fail** — `bun run` appends, so argv becomes
+`[<default1>, <default2>, <operator's…>]` and a positional parser reads the defaults. `${1:-…}`
+**fails** the same way: `$1` is not bound to the appended args. Precedence: **positional > operator
+ENV > script default**, and the default exists only on the package-script path.
 
-**Precedence: positional > operator ENV > script default.** The default exists **only on the
-package-script path**: `bun src/scripts/import-ops-data.ts` with no ENV and no positionals is a hard
-error naming the two variables. That is why the resolver returns them as `string | undefined` and
-never invents a value.
+## Two stages
 
-### The fail-open chain, and why both assertions are kept
+The generator **consumes** a catalogue today: `get()` at `generate.ts:367`, `knownDomains` at `:375`,
+`const domains` at `:389`, the budget check at `:402-408`. Stage A **inverts** that: the catalogue
+becomes output.
 
-A wrong default is not caught by consistency: wrong default → fingerprint throws → the gate logs
-"generating anyway" → generation runs → the marker is written with `fingerprint: ""` → the *next*
-boot does not match `""` and pays again, **per restart**. An unbounded cost behind a healthy-looking
-deploy, and the worst failure mode this design can produce.
+**Stage B reuses `generateKPIs` unchanged in every part that matters** — the ladder, the probe, the
+retry grounding, the `accepted`-only commit, the skip accounting. Once Stage A has written the
+catalogue, `:367` reads a layer that has domains and `:375`/`:389`/`:402-408` work as written. **One
+change is required and it is the budget** (below); nothing else.
 
-| Axis | Before | After | Verdict |
-|---|---|---|---|
-| **metric-root location** | untested | the default must resolve to a `domains/` holding the **6 committed files** | **stronger** |
-| **data-file location** | `defaultDataFile()` derives the app root from `import.meta.url`; cwd-independent, so no test can pass its own base and no test can be fooled by a wrong base | the default is `base`-relative, so a test *does* pass its own base — and therefore **cannot** fail when the default's base is wrong | **weaker, and stated as such** |
+**Stage A runs the same ladder.** `runDomain`'s doc is *"propose, then re-propose the failures with
+their reasons"*, and `:559` feeds `retryPrompt(feedback, groundingFor(...), domain)` — a general
+feedback channel, not an SQL mechanism. So Stage A proposes the catalogue, validates each entry
+against the schema and the count, turns every rejection into a failure with a reason, and re-prompts
+up to `maxRetries + 1` rounds. Stage B degrades gracefully when one candidate fails; Stage A does not
+degrade at all, and its single failure is made permanent by the log, so it is the stage that needs
+the retries. **Transport failures are handled outside the ladder**, per `runDomain`'s own precedent at
+`:564-565` — reported, not re-prompted, and fatal to the run.
 
-One axis is traded for the other, deliberately, and the trade is only sound because the *metric root*
-is the one value a caller cannot invent. The data-file axis is covered by the exact-path-plus-parent
-assertion and by the rehearsal, which launches with a real cwd. Both assertions from the old test
-are kept — exact path **and** `existsSync` — and its comment (*"a path that is one level short fails
-open"*) carries over verbatim as the reason the metric-root case exists.
+A count or name-length mismatch is a **hard failure**: the operator set `count` and a short catalogue
+ignores it silently, and the domain↔subagent mapping is fixed, so a 3-domain layer means three
+subagents have no metrics. *(Not* a budget reason: `:413` computes `callCeiling` from the actual
+catalogue and `:402-408` states `maxCalls` is deliberately not derived from it — a shorter catalogue
+yields a *smaller* ceiling.)
 
-## The gate's dependencies
+### The budget is shared, and that is what changes in `generateKPIs`
 
-`GateDeps` is a **composition interface**: **four required values, four optional fields.** The rule
-is *every optional field is either a production switch or an implementation seam with a named test
-obligation* — and both kinds are enumerated below, so the census is checkable.
+`llmCalls`, `llmAttempts`, `budgetExhausted` are closure-local to `generateKPIs` (`:398-400`), and
+`reserveCall` / `releaseCall` / `hasBudget` are built inside it (`:460-465`). **A separate exported
+`generateDomains` cannot reach them.** So: **Stage A spends the same `maxCalls`**, through an
+**injected budget object** — `{ max, spent, reserve(), release(), hasBudget(), exhausted }` —
+constructed by `boot` and passed to both. `generateKPIs` then reads the injected budget where it
+previously read its closure locals (`:393-400`, `:425`, `:460-465`); **the ladder, the prompts, the
+probe and the commit are untouched.** This is the only change to `generateKPIs`, and every place that
+said "unchanged" is corrected here.
 
-| Field | Kind | Why |
-|---|---|---|
-| `data: DataIntegration` | required | needs DuckDB + Chroma; the boot-order suite must fake it |
-| `configLoader: ConfigLoader` | required | one loader, shared with the serving read; the memo argument depends on it |
-| `llmFactory: () => LLMClient` | required | `readApiKey` throws at construction and `createZenClient` calls it eagerly (`llm.ts:78-86, 160-165`), so a client in `deps` would throw **synchronously, outside the gate's isolation** and Scenario 3 would be untestable. Called *after* the decision, *inside* the existing `try/catch` |
-| `dataFile: string` | required | the gate builds its own `GenerationRecord` from it |
-| `force?: boolean` | **production switch** | the CLI flag and the boot's `KPI_GENERATION_FORCE` |
-| `import?: { schemaPath; excelPath }` | **production switch** | the CLI asks for the data refresh; the boot omits it and `tables` is `{}` |
-| `generate?: GenerateFn` | **implementation seam** | see below |
-| `importData?: ImportDataFn` | **implementation seam** | the *implementation* of the import step, defaulted to the import module's real one. The 22 re-pointed trigger cases that exercise the import step must substitute two file reads plus engine work; there is no second production reason to pass it |
+`maxCalls` is a **hard cap** (`:425`), and exhaustion is **reported, not silent** — `:781-788` adds a
+clause naming the ceiling, the spend and the shortfall. So an operator who hits the cap is told, in
+the run's own summary and in the log.
 
-**Why `generate?` is not optional-to-omit.** `llmFactory` cannot stand in for it. Every case that
-pins a *generation outcome* — the stickiness rule, the partial-result rule, the `skipped`-array
-rule, the marker-write rules, both failure-isolation cases, and `T22` — must control
-`GenerateKPIsResult` directly. With `data` a stub, the real `generateKPIs` reaches `probeQuery` and
-throws, so the gate returns `failedGeneration` with `llmCalls: 0` — always the transport branch,
-leaving the zero-KPI and partial branches **unreachable through production code alone**. Fifteen
-cases could not be written. `generate?` defaults to `generateKPIs`; without it the ledger's "no
-assertion weakened" claim is false.
+### The count bound, recomputed
 
-**The record is not injectable.** It is constructible from `dataFile` inside the gate, and the
-boot-order suite uses a **real** `GenerationRecord` over a temp data file — more faithful than a
-fake, and it keeps the design constraint honest: *a caller gets tables and a generation result; it
-does not learn that a marker exists.*
+Each Stage A round calls `reserveCall()` before `llm.generate` (`:552-556`), and Stage A runs up to
+`maxRetries + 1` rounds, so **Stage A's worst case is 3 calls, not 1.** The bound is therefore
+**`3 + count × 3 ≤ 30`**, with `maxRetries: 2` and `maxCalls: 30` (`generate.ts:156-162`):
 
-**No `| null` in the result.** With `skipGeneration` dead there is no producer of `null` — the gate
-always reaches a decision, and a skip is a `GenerateKPIsResult` with `ran: false`. The CLI's
-`if (generation !== null)` guard (`import-ops-data.ts:71`) becomes unconditional.
+| `count` | worst case | verdict |
+|---:|---:|---|
+| 6 (shipped default) | `3 + 18 = 21` | fine |
+| 9 | `3 + 27 = 30` | **the maximum, with zero headroom** — a fully-burned run truncates, and announces it |
+| 10 | `3 + 30 = 33` | truncates mid-run. Note the *warning* at `:414` is `if (maxCalls < callCeiling)` ⇒ `30 < 30` is **false**, so `count: 10` is **not** warned about — **the first truncation point is 11** (`30 < 33` warns) |
+| 100 | unsatisfiable in one proposal | would be a mismatch, a hard failure, **and the log written** — permanently empty |
 
-**Who imports.** The gate does: `tables` **is** the imported table set, and `{}` at boot. The
-alternative was rejected because it makes *"fingerprint after the import"* a rule two call sites must
-not break with nothing enforcing it, and moves the pin that protects it (`T22`) to a script with no
-test harness.
+So: **`count` is validated as `z.number().int().min(1).max(9)`**, and the headroom at 9 is **zero**,
+stated plainly. An operator who wants headroom uses a smaller count; nothing in the design assumes one.
 
-### Illustrative shape
+## `conf.yaml` is owned by `ConfigLoader`
 
-Non-binding. Names, exports, and placement are the developer's; ownership, seams, and ordering are not.
+**Decision: `ConfigLoader` owns `conf.yaml`.** It is configuration, the class reads files, holds their
+data on memory, and updates memo and files on disk — that is the class's job, and the name says so.
+The two couplings below are two small edits, not an architecture.
+
+### The shape
 
 ```ts
-// boot — the six steps, fully injectable, required deps, no defaults inside
-boot(deps: { paths: ResolvedPaths; dataLayer: DataLayer; configLoader: ConfigLoader; llmFactory: () => LLMClient }): Promise<void>
+// kpi.schema.ts, beside DomainDefinitionSchema (:260)
+const ConfDefinitionSchema = z.object({
+  domains: z.object({
+    count: z.number().int().min(1).max(9),
+    names: z.array(z.string().min(1)).optional(),
+  }),
+});
+export type ConfDefinition = z.infer<typeof ConfDefinitionSchema>;
 
-// generation gate — import (optional) → decide → build the client → generate → record
-runGenerationGate(deps: {
-  data: DataIntegration; configLoader: ConfigLoader; llmFactory: () => LLMClient; dataFile: string;
-  force?: boolean; import?: { schemaPath: string; excelPath: string };
-  generate?: GenerateFn; importData?: ImportDataFn;
-}): Promise<{ tables: Record<string, DataReference>; generation: GenerateKPIsResult }>
-
-// generation record — 1 constructor + 2 methods replace 8 exports
-new GenerationRecord(dataFile: string)
-  .decide(opts: { force?: boolean; layerKpiCount?: () => Promise<number> }): Promise<Decision>
-  .record(decision: Decision, outcome: { llmAttempts: number; written: number; summary: string }): Promise<void>
+// kpi.schema.ts:195-200
+export interface Config {
+  /** The root's global config, or null when the file is absent. */
+  conf: ConfDefinition | null;
+  domains: DomainDefinition[];
+  kpis: KPIDefinition[];
+}
 ```
 
-`Decision` carries `fingerprint` and `dataBytes`, and `record` takes the *decision* rather than loose
-values — so the recorded fingerprint can only ever be the one the decision was made on. Today's
-signature accepts a `markerPath` and a `dataFile` that need not correspond; the object makes that
-unrepresentable, and it is the state that moves out of three option-bag call sites.
+That is the minimum: the only two knobs are the count and the optional names, and **LLM model and chat
+language stay in env**, so no keys exist for them — inventing any would be a second source of truth
+for a setting `.env` already owns. No format-version key: `CONFIG_FORMAT_VERSION` describes the
+*layer*, and this file is a seed, so a version here would be a second format version.
+
+### Three edits in `packages/config`, all required
+
+1. **`Config` + schema + reader.** `readConf(root)` beside `readDomains` (`:107`) and `readKpis`
+   (`:131`), wired into `readConfig` (`:162-200`) and its return literal (`:199`). **The reader must be
+   explicit** — a `readConfFile(join(root, "conf.yaml"))` — because the scan at `:89-96` is
+   directory-and-suffix based and enumerates only `domains/` and `kpis/`, non-recursively, so the root
+   is never listed and a directory listing would silently return nothing.
+2. **`stage()` must copy the root file** (`:347-352` copies only `domains/` and `kpis/`). Without it
+   the staged replica at `readConfig(stagingRoot)` (`:306`) lacks `conf.yaml`, and **every `write()`
+   fails before any rename**. Conditional on presence, since the file is optional.
+3. **`withoutIds` must preserve the key** (`:76-78` rebuilds a two-key literal, so a third key is
+   silently dropped on every write). It rebuilds `{ conf: config.conf, domains, kpis }`.
+
+### Optional on disk; absent ⇒ `null`
+
+`conf.yaml` is **optional**. Absent ⇒ `conf: null`, no throw, no default written by the package.
+*Justification:* an absent `conf.yaml` is a fresh root, not an error — the same reasoning that already
+governs a layer with domains and no KPIs. The app reads the seed as
+`config.conf?.domains ?? { count: DEFAULT_COUNT }`, with the default an app constant, so the package
+never invents a file.
+
+**Exact memo behavior on every `write()` exit.** `write()` assigns `this.memo` at `:334` on success
+and `:330` on a partial commit, in both cases from the staged layer — and since `stage()` now copies
+`conf.yaml` when present, `conf` flows through unchanged. `writeDomains` assigns
+`{ conf: this.memo?.conf ?? null, domains: committed, kpis: … }`.
+
+### The surface
+
+`writeDomains` is a **method**, so the value count does not move. Exporting `ConfDefinition` moves the
+type count: `index.ts:4` goes from **"six values and nine types"** to **"six values and ten types"** —
+the current file exports exactly 6 values (`ConfigLoader`, `CONFIG_FORMAT_VERSION`,
+`KPIDefinitionSchema`, `OUTPUT_FORMATS`, `PARAMETER_TYPES`, `VISUALIZATION_TYPES`) and 9 types.
+`README.md:12,19-20` needs the surface sentence and the cold-start description corrected.
+
+## The new `ConfigLoader` verb
+
+**`writeDomains(domains: DomainDefinition[]): Promise<WriteResult>`**, mirroring `write`'s shape.
+
+- **A separate verb cannot break the KPI write path**, and the widest failure mode in `write` is
+  structurally unreachable from it: `writeDomains` has no "proposed but rejected" case, so it never
+  touches `withoutIds`'s id filtering.
+- **`write(kpis)`'s no-domains precondition is preserved and becomes meaningful.** `:263-272` still
+  throws when the root declares no domains, and now that precondition *means* something: Stage A ran
+  first, so a throw is a loud bug rather than a bootstrap path.
+- **It commits the directory as a whole.** `write(kpis)` stages a copy of `kpis/` (`:350-352`) and
+  renames per id (`:376-393`) — *merge-with-per-file-replacement, never deleting*. Inheriting that
+  would be wrong here: a domain the new proposal omits would survive forever, accumulating orphans
+  across regenerations. A KPI not re-proposed *should* survive — that is "an existing id means it was
+  already decided" — but a catalogue is a **whole that Stage A owns**. So `writeDomains` stages an
+  **empty** `domains/`, validates the staged catalogue standalone, and commits it with **one directory
+  rename** (`:393` already uses `rename`, which moves a directory atomically on POSIX).
+
+That last choice means a partially populated `domains/` is unrepresentable, so no completeness check
+is needed and no case has to defend one.
+
+### The null memo, and why the fallback is sound
+
+On cold start — the **normal** first run — step 4's `get()` **threw**, and `:234-238` assigns
+`this.memo` only on success, so `this.memo` is `null`. `writeDomains` is then the first verb ever
+called, and `{ kpis: memo.kpis }` on null is a `TypeError`. This is the guaranteed path for every
+fresh root, and the only path on which Stage A runs.
+
+**Rule: `this.memo = { conf: this.memo?.conf ?? null, domains: committed, kpis: this.memo?.kpis ?? [] }`.**
+The `kpis` fallback is sound **only because the app fails fast on every non-both-empty `get()` throw**
+(see *The `get()` triage*) — `writeDomains` is reachable only when the root genuinely held no KPIs, and
+with no triage a developer letting, say, an SQL-validation failure fall through to cold start would
+seed `[]` over a populated root and under-report the layer for the life of the process. It is not a
+property of `get()`; it is a property of the triage.
+
+**Cold start, end to end: both-empty `get()` throws → `writeDomains` → `get()` returns
+`{ conf: null, domains: N, kpis: [] }`.** No case anywhere covers this today, and it is the path every
+first run takes.
+
+## `--force-gen`: a simple backup, restored by the user
+
+`--force-gen` is a plain boolean on `main.ts` (no `=` parsing, not on `db:ops:import`). It skips
+steps 5 and 6a and **regenerates the whole layer**, because Stage A regenerates the catalogue too —
+so it clears `domains/` **and** `kpis/`, together.
+
+**Backup: a single fixed name, `layer.bak`, overwritten on every forced run.** A fixed name is chosen
+over a timestamped one because the operator restores *the last attempt* by hand, and a pile of
+timestamped directories is a second thing to choose between under pressure. The cost is that only one
+generation back is retained, which matches "simple backup" and is stated.
+
+**Procedure, exactly as an operator runs it:**
+
+```sh
+# before the forced run, or when a run has gone wrong:
+ls -d "$CONFIG_ROOT"                 # note the root; the boot log names it
+mv "$CONFIG_ROOT/layer.bak/domains" "$CONFIG_ROOT/domains"
+mv "$CONFIG_ROOT/layer.bak/kpis"    "$CONFIG_ROOT/kpis"      # only if you want the old KPIs back
+rm "$CONFIG_ROOT/generated.log"                                  # so the next boot regenerates
+```
+
+**The boot log names the backup path** on every forced run, so an operator who has to restore knows it
+exists without guessing the name.
+
+**There is no automatic restore.** The restore-on-throw mechanism, the `kpis.bak`-exists refusal and
+every ceremony attached to them are deleted. The user restores by hand. This is also why the
+crash-window concern resolves: a partial catalogue, a half-cleared layer, or a failed run is
+recoverable from the backup by the operator, so it need not be designed away.
+
+**"Rejected candidates can have no file on any path" still holds**, and now for a simpler reason: the
+directories are *moved aside* before the run, so `generateKPIs` sees an empty layer. Rejected
+candidates are never written (`generate.ts:663-690` commits only `accepted`), and the layer the run
+starts from is empty.
+
+## Services module
+
+**The mechanism is module-registry caching, not the garbage collector.** An ES module is evaluated
+once per module graph, so every importer receives the *same* binding; the GC is irrelevant, and if it
+ran, the module binding would keep the value alive. Stated so nobody "optimizes" the singleton away on
+GC reasoning.
+
+`boot` **publishes** each instance as it constructs it, and `getDataLayer()` / `getConfigLoader()`
+read it back through a registry with lazy accessors — no import-time side effects. An eager
+`export const` at module scope is rejected: importing would construct, so a tool importing for a type
+would open real DuckDB and heartbeat real ChromaDB, making the only automated tripwire in this
+repository infra-dependent.
+
+**Isolation without a global reset: `boot(deps, registry = servicesModule)`.** The registry is a
+second parameter with a process-wide default; the test supplies its own. Production never passes it,
+so every production call site shares the single instance — exactly what the requirement asks — and
+because a test-supplied registry needs no reset, **`resetServicesForTests` does not exist**. That is
+not option (c) (defaulting the *data and config* deps), which is rejected for a different reason: those
+two are precisely what the suite substitutes, so defaulting them would make the tested path differ
+from the production path where it matters.
+
+**"One `ConfigLoader` per process" — enforced, by tests.** One `publish` call site, a second call
+throws, and one `new ConfigLoader` in `src/`. All are **assertions in the gate suite**, not
+conventions — which is what earns the word, and what `docs/CONTEXT.md:78` will be corrected to say.
+Not enforceable, and not claimed: anything outside the app, since the CLI is a separate process.
+
+**Forward-looking:** the services module is the seam a future agent layer will consume, and the only
+module that answers "where does a tool get its data and its config from". **No agent work is in
+scope.**
 
 ## Delivery slices
 
-Each lands green, and each introduces at most one new responsibility.
+1. **Make the suite reachable, and two structural gates.** Add `"test": "bun test src"` to
+   `apps/server/package.json` — root `bun run test` goes **3/3 → 4/4**, falsifying `AGENTS.md:16`.
+   Lands **G2** (no test file transitively imports `src/main.ts`) and **G4**
+   (`resetServicesForTests` does not exist): **both pass today**, and they are the gates that make
+   G1 and G3 trustworthy later. **G1 and G3 are expected-red at this slice and must be recorded as
+   such**: the tree currently has **4** `import.meta.` sites (`main.ts:103`,
+   `generation-marker.ts:111`, `import-ops-data.ts:42`, `config-path.ts:17`) and **2**
+   `new ConfigLoader` sites (`main.ts:34`, `import-ops-data.ts:63`), and both only reach one and one
+   at slice 5. A suite that runs red is a broken gate, so the runner reports G1/G3 as **pending**
+   rather than failing until slice 5 — stated here so that is a decision, not an accident.
+   verification: the 59 existing cases run; G2 and G4 green; G1/G3 pending with the counts above.
 
-1. **Make the suite reachable.** Add `"test": "bun test src"` to `apps/server/package.json`.
-   — *Nothing structural changes; this is the gate every later slice verifies against.*
-   verification: `bun run test` from the root goes **3/3 → 4/4** packages and `server`'s 59 cases
-   run. This falsifies `AGENTS.md:16` (*"defines no `test` script **by design**"*) in the very
-   first slice, so that line is edited here.
+2. **One statement of where things live.** The resolver (`CONFIG_ROOT`, `DUCKDB_PATH`, import
+   inputs); the data file passed explicitly into `DataIntegration`; the script default added; the
+   four wrong literals deleted. **One file outside `apps/server`, deliberately:** `packages/config`
+   gains a case asserting `new ConfigLoader(<a path that does not exist>)` returns without throwing
+   and the **subsequent** `get()` rejects with `/Failed to load KPI configuration/`. `AGENTS.md:28`
+   goes 39 → 40.
+   verification: `pure` — the location/existence assertions and the new `packages/config` case. **No
+   `import.meta` grep here:** the gates are cases in the G group, and `G1` is slice 5's.
 
-2. **One statement of where things live, and the pin that makes it trustworthy.** The resolver and
-   its defaults; the data file passed explicitly into `DataIntegration`; all three
-   `import.meta.url` sites converted and the four wrong literals deleted; the two import inputs left
-   with **no app-code default** and a script default added. The resolver is the **sole** source from
-   this slice on — `defaultDataFile` is not "made private in slice 3", it ceases to exist, and slice
-   3 receives a `dataFile` value. Adds `METRIC_LAYER_ROOT`, `DUCKDB_PATH` (absent from
-   `.example_env` while every other key is present), `OPS_SCHEMA_PATH`, `OPS_EXCEL_PATH`.
-   **One file outside `apps/server`, deliberately:**
-   `packages/config/src/__tests__/config-loader.test.ts` gains one case — `new ConfigLoader(<a path
-   that does not exist>)` returns without throwing, and the **subsequent** `get()` rejects with
-   `/Failed to load KPI configuration/`. Assertable because `config-loader.ts:216-221` is a length
-   check plus an assignment and `:229-239` wraps `readConfig`; "neither throws nor touches disk" had
-   no seam to assert. `AGENTS.md:28` goes **39 → 40**.
-   — *One new responsibility: where things live.*
-   verification: `pure` — the location/existence/consistency assertions above, the env-permutation
-   cases, the **three relocated cases** in the *Protection* ledger, and the `import.meta.` gate.
+3. **`writeDomains`, `conf.yaml`, and the triage.** The `Config.conf` key, its schema and
+   `readConf`, the `stage()` copy, the `withoutIds` preservation; the new verb (stage empty → one
+   directory rename → memo with the null fallback); the app's root creation and the both-empty /
+   fail-fast triage. `index.ts:4` → "six values and ten types"; `README.md:12,19-20` corrected.
+   verification: `pure` — the W, C and E groups.
 
-3. **The generation gate.** One module owning *import → decide → build the client → generate →
-   record*. The marker becomes a class constructed with the data file: `decide(force,
-   layerKpiCount)` and `record(decision, outcome)`. `generate?` and `importData?` are the two
-   implementation seams, both defaulted to the real implementations.
-   — *One new responsibility: the paid step, and the decision to take it.*
-   verification: `pure` — the **re-pointed and relocated cases** in the *Protection* ledger, none
-   weakened, with `generate?` present so the outcome-controlling cases are writable at all, plus a
-   missing-`OPENCODE_API_KEY` case asserting the stderr warning, the absence of a marker, and a
-   completed pipeline.
+4. **Stage A, the shared budget, and the services module.** `generateDomains` with the ladder, its
+   schema and count validation, the transport path, and the `CallBudget` object; `generateKPIs` reads
+   the injected budget instead of its closure locals; the services module with its registry and the
+   `boot(deps, registry = …)` signature; `DataIntegrationFactory` relocated to the data-access module,
+   so `openDataLayer()` — and `strictEngines: true` — have a real owner. The new ADR lands here.
+   verification: `pure` — the D and S groups.
 
-4. **The boot order, in a module that can be tested.** `src/boot.ts` exports the six steps as
-   `boot(deps: BootDeps)` with **`BootDeps` required and no defaults inside it** — the entry is the
-   only place defaults are applied, so a substitute supplied by a test is guaranteed to reach the
-   gate. `src/main.ts` keeps the real wiring and calls `boot`. **`DataIntegrationFactory` is
-   relocated to the data-access module here**, not written later, so the order has a real owner
-   rather than a hand-rolled `ServiceContext` bridge that slice 5 would delete: that is a move, not
-   a new responsibility, since the factory already does exactly this job.
-   — *One new responsibility: the order.*
-   verification: `integration` — real `ConfigLoader` on a temp root seeded with the 6 committed
-   domain files, real filesystem, fakes for the two external systems (the data layer needs
-   DuckDB+Chroma; `llmFactory` is paid) and a **real** `GenerationRecord` over a temp data file.
-   Asserts: contents read only after the gate; a skip still reads once and serves; a zero-KPI
-   outcome warns and starts; a both-empty layer warns and starts; an unreadable layer with a
-   non-empty catalog still fails fast. The new ADR and the ADR-0001 amendment land here, because
-   they record *this* decision.
-
-5. **The entry point, the launch path, and everything nothing calls.** `src/main.ts` calls `boot`
-   at module top level, so **`import.meta.main` is deleted** — and the guard's only real job was
-   stopping `bun test` from booting the server, which the new layout makes structurally impossible
-   (no suite imports the entry; the suite imports `boot.ts`). Deleting it rather than making it
-   transpile-tolerant is the point: under a transpile that makes it falsy, `main()` never runs and
-   the process **exits 0 having done nothing** — under `restart: always`, an unbounded no-op loop
-   that reads as a healthy deploy. A top-level `boot` call is stronger, because **a boot that does
-   nothing is no longer expressible**. The cost, stated: **`main.ts` is no longer importable as a
-   library**. Add the `start` scripts below, because **no launch path exists today** (no
-   `start`/`serve` script in any `package.json`, no app service in compose, no Dockerfile, nothing
-   naming `main.ts` as a command) and a deleted guard without one leaves the process with no way to
-   run. Then: `ServiceContext` and `ServiceContext.reset` deleted (the latter provably redundant —
-   `shutdown()` already nulls both fields); `TestDataImporter` split; the barrel deleted.
-   — *One new responsibility: none. Launch path, removal, naming.*
-   verification: `pure` — the reachable suite stays green; the type criterion below; `bun run start`
-   boots and logs the six steps against real infra (**the rehearsal**); `grep` for every removed name
-   returns only doc references, updated per `docs/tasks/server-boot-pipeline/00-affected-docs.md`; and
-   the `import.meta.` gate returns **nothing**.
-
-### The `import.meta.` gate
-
-One copy-pasteable line, deliberately **broader** than the fragility it guards:
-
-```sh
-grep -rn "import\.meta\." apps/server/src --include="*.ts" --exclude-dir=__tests__
-```
-
-It bans `import.meta.url`, `import.meta.main` **and** `import.meta.env`, not only the one that
-motivated slice 2 — a developer who narrows it to `import\.meta\.url` has broken slice 5 and does
-not know it. The pattern and the exclusion are separate decisions: test files may legitimately use
-`import.meta`, and today the exclusion happens to match nothing, so it is a **policy** stated for
-the future rather than a measured fact.
-
-### The entry point's launch path
-
-`apps/server/package.json` gains `"start": "bun src/main.ts"`; the root gains
-`"start": "bun --filter=server run start"` (no root `start` exists, so no collision; the filter
-resolves with cwd = `apps/server`). **The rehearsal launches through `bun run start`**, so the
-documented path is the rehearsed path. `AGENTS.md:7` and `docs/CONTEXT.md:52` currently call
-`src/main.ts` the **entrypoint**; after this slice it is the entry *file* and `start` is the entry
-*command*.
-
-### The type criterion (stated so "green" is not a lie)
-
-`bun --filter=server run check-types` **exits 2, and that is expected.** The criterion is the error
-*list*, not the status: **errors in `apps/server` files: 0**; **total: 1** —
-`packages/data-integration/src/v2/ingestion/documents/text-extractor.ts(5,22)` `TS7016` (missing
-`@types/pdf-parse`), reached because workspace `exports` point at `.ts` source. Fixing that
-pre-existing error, or adding a second, is a **regression**.
+5. **The boot order, the entry point, the gates, and the deletions.** `boot.ts` exports the seven
+   steps as `boot(deps, registry = servicesModule)` with deps **required** and **no defaults inside**;
+   `main.ts` builds the real deps, parses `--force-gen`, and calls `boot` at module top level, so
+   **`import.meta.main` is deleted**. The `start` scripts land. The generation branch takes the
+   `layer.bak` backup, clears `domains/` and `kpis/`, runs Stage A then B, and writes the log.
+   Deleted: `generation-marker.ts` (286 lines, 13 exports), `ServiceContext`, `DataIntegrationFactory`,
+   `importCompositionWithGeneration`, the barrel, `skipGeneration`, `test-data-importer.ts` — with
+   `translateSqliteSchemaToDuckdb` (`:24-42`) **surviving** into the new import module — and
+   `clearTestData` / `hasTestData` / `importCSV` / `createTestTable` (0 callers each).
+   `getImportedTables` survives: live at `import-ops-data.ts:69`.
+   verification: `integration` — real `ConfigLoader` on a temp root, real filesystem, fakes for the
+   two external systems, the B group, and **G1 and G3 turn green here** (4 → 0 `import.meta.` sites,
+   2 → 1 `new ConfigLoader`).
 
 ## Protection of the measured behavior
 
-**This section is the single home of every count in this card.** Slice verifications and the Module
-Map reference it; they do not repeat its numbers. Numbers drift when a figure is restated in five
-places, which is exactly what an earlier revision of this card did.
+**This section is the single home of every count in this card.** Nothing below restates its numbers.
 
-### The partition
+### The partition, re-derived from zero
 
-**59 = 12 dead + 5 surviving + 3 relocated + 39 re-pointed.** Net live: **47.**
+Against the current tree: **`generation-marker.test.ts` 20, `import-composition.trigger.test.ts` 23,
+`import-composition.test.ts` 6, `service-context.test.ts` 5, `data-integration-factory.test.ts` 5 =
+59.**
 
-| Bucket | Count | What |
+| Bucket | Cases | What |
 |---|---|---|
-| **Dead** | **12** | `service-context.test.ts` (5), `data-integration-factory.test.ts` (5), `skipGeneration` (2: `import-composition.test.ts:135`, `trigger:469`) — 0 production callers, and the exact inverse of the new `import` switch, so the new interface cannot express it |
-| **Surviving** | **5** | the other cases in `import-composition.test.ts`, re-pointed |
-| **Relocated** | **3** | marker cases that touch symbols becoming private, so they cannot be "re-pointed" — they move to the resolver |
-| **Re-pointed** | **39** | 17 in the marker suite, 22 in the trigger suite — none deleted, no assertion weakened |
+| **Dead — subject deleted** | **49** | 20 marker (module deleted); 13 trigger with no surviving intent (fingerprint branches, the fingerprint fail-open, `layerKpiCount`, size diagnostics, corrupt-marker recovery, `skipGeneration`); **all 6** composition cases, since `importCompositionWithGeneration` — the surface that isolates failure — is deleted with the marker and the singletons; 5 + 5 from the two deleted singletons |
+| **Surviving intents, re-expressed** | **10** | mapped below |
 
-The 12 dead are all shallow: five assert only the *uninitialized* state; five never get past
-`getInstance` throwing, `isInitialized()` false, `getConfig()` undefined and a no-op close, and
-their one substantive case asserts a property of a local object literal using a `duckdb` key
-`ConfigOverrides` does not have (`structured` / `vector` / `ingestion`), so it would pass against any
-implementation at all. **The 42 marker/trigger cases are the dense, faithful ones** — which is why
-this reorg is verifiable at all.
+**59 = 49 dead + 10 surviving.**
 
-### The marker suite (20 = 3 relocated + 17 re-pointed)
+### The 10 surviving intents and where each went
 
-**Relocated (3)** — to the resolver, because they name the marker's filesystem and are therefore not
-the record's interface:
+| Old intent | Carried by |
+|---|---|
+| a skip costs nothing and says so | **B1** |
+| force regenerates regardless | **B4** |
+| a zero-KPI outcome is recorded, not retried silently | **B2** (log line) |
+| a throw is recorded | **B5** |
+| a wrong API key is recorded | **B5**, and the log is why it is *permanent* |
+| a partial outcome is recorded as-is | **B2** |
+| a flag-write failure never fails the run | **F5** |
+| a failed flag-write does not claim the next run will skip | **F5** |
+| a successful flag-write does claim it | **F1** |
+| a failed *import* still propagates | **B9** |
 
-- `M5` *"lives beside the derived database, under the data directory's own name"* — the
-  `data/bi.db` half relocates. Its `MARKER_FILENAME === "generation-marker.json"` half is
-  **subsumed**: `M8` (round-trips) and `M11` (records a zero-KPI run) already prove a marker is
-  created beside the data file and read back through the record's own path, so the constant's value
-  is an implementation detail and making it private is consistent. This is what keeps the resolver
-  from needing a second statement of the marker path.
-- `M6` *"resolves to apps/server/data/bi.db, not one level short"* — relocates, **and weakens on
-  the data-file axis**; see the trade table.
-- `M7` *"honours DUCKDB_PATH, and the marker then follows the database"* — relocates; the "marker
-  follows" half is now structural, since the record derives the path from `dataFile`.
+### New case labels
 
-**Re-pointed (17)** — at the record's `decide` / `record` interface, numbered as in the file:
+**G — the gate suite** (`node:fs`, walks the tree)
 
-- fingerprint (4): *`M1` is sha256 over the file's bytes, hex, prefixed so the algorithm is
-  self-describing* · *`M2` differs when a single byte differs* · *`M3` covers the main file only,
-  never the write-ahead log beside it* · *`M4` a missing data file is an error, not a silent
-  fingerprint of nothing*
-- marker file (4): *`M8` round-trips, and records more than a bare hash* · *`M9` a missing marker
-  reads as null rather than throwing* · *`M10` a corrupt marker reads as null, so a bad write cannot
-  wedge the import forever* · *`M11` records a zero-KPI run, which is the whole point*
-- `decideGeneration` (5): *`M12` a matching fingerprint skips, and the reason explains what was
-  already paid for* · *`M13` a differing fingerprint generates, and the reason shows both hashes* ·
-  *`M14` no marker at all generates, which is the fresh-clone case* · *`M15` `--force` generates
-  regardless, and says so* · *`M16` a corrupt marker generates rather than skipping forever*
-- diagnosability (4): *`M17` a different size reads as the data really having changed* · *`M18` the
-  SAME size with a different hash is named as non-determinism* · *`M19` the size is recorded and
-  round-trips, so the diagnosis survives a restart* · *`M20` the skip reason carries the previous
-  run's summary, which is what says why*
+- **G1** no `import.meta.` in `src/` outside `__tests__` — broader than the fragility it guards, so
+  `import.meta.url`, `.main` **and** `.env` are all banned. **Lands at slice 5.**
+- **G2** no test file transitively imports `src/main.ts` — the entry-import hazard, checked by
+  walking the import graph from every file under `__tests__`. **Lands at slice 1.**
+- **G3** exactly one `new ConfigLoader` and one `publish` call site outside `__tests__`. **Lands at
+  slice 5.**
+- **G4** `resetServicesForTests` does not exist anywhere. **Lands at slice 1.**
 
-### The trigger suite (23 = 1 dead + 22 re-pointed)
+**F — the flag** (`generated.log`)
 
-**Dead (1):** `T23` *`skipGeneration still bypasses the whole hook, marker included`*.
+- **F1** the log's **existence** alone decides: present ⇒ skip
+- **F2** written after a successful run, replacing previous contents
+- **F3** written after a **throw** — so a wrong `OPENCODE_API_KEY` is permanent until deleted
+- **F4** content is **never parsed**: arbitrary text is a valid log
+- **F5** a log-write failure never fails the run
 
-**Re-pointed (22)**, grouped by the decision each protects:
+**W — the new verb** (`packages/config`)
 
-- *the decision and its reasons (7):* `T1` no marker at all (fresh clone) · `T2` a deleted marker is
-  distinguished from never having generated · `T3` the skip path does not read the layer: the hint is
-  lazy · `T4` an empty layer with no marker reads as never generated · `T5` a missing marker is not
-  a hard error when the layer cannot be read · `T6` matching fingerprint: 0 LLM calls · `T7`
-  differing fingerprint: generates
-- *forced and sticky (4):* `T8` `--force` generates regardless, and rewrites the marker · `T9` a run
-  that wrote 0 KPIs still writes the marker, so the next import skips · `T10` `kpis.length > 0` no
-  longer short-circuits · `T11` a thrown generation does NOT write a marker, so a crash is not sticky
-- *the `llmCalls > 0` rule (4):* `T12` no LLM call completed: NO marker · `T13` no call attempted at
-  all · `T14` a PARTIAL result is sticky · `T15` the condition is the field, not a re-derivation from
-  `skipped`
-- *a marker that cannot be written (5):* `T16` does NOT fail the import · `T17` says the LOOP is
-  back, not merely that it failed · `T18` costs a repeated run, and that is what the warning claims ·
-  `T19` does not also claim the next import will skip · `T20` a successful write over an empty result
-  DOES claim the next import will skip
-- *ordering and propagation (2):* `T21` the import throwing: no fingerprint, no marker, no
-  generation, and it propagates · `T22` the fingerprint is taken AFTER the import, not before
+- **W1** writes the catalogue and it becomes readable
+- **W2** rejects an invalid definition and writes nothing
+- **W3** the memo picks up the catalogue, and `conf` and `kpis` are preserved
+- **W4** **null memo**: the both-empty `get()` threw, `writeDomains` seeds `conf: null` and
+  `kpis: []`, and a subsequent `get()` returns `{ conf: null, domains: N, kpis: [] }`
+- **W5** **replace, not merge**: a domain the new proposal omits does **not** survive
+- **W6** the commit is one directory rename, so a partial catalogue is unrepresentable
+- **W7** `write(kpis)` still throws on a root with no domains — the preserved precondition
 
-Every one of the 15 cases above that needs a specific `GenerateKPIsResult` — all of `T9`–`T20` plus
-`T22` — depends on `generate?` existing. See *The gate's dependencies*.
+**E — the empty-root triage** (`packages/config`)
 
-### The 5 surviving `import-composition.test.ts` cases
+- **E1** a nonexistent root throws the *distinguishable* "Configuration root does not exist"
+- **E2** an existing root holding only `conf.yaml` loads — the root file is invisible to the scan,
+  so the reader is explicit
+- **E3** the both-empty predicate is **unchanged**; the *app*, not the package, reads it as cold start
 
-- *`AC-d: a throwing generation hook does not fail the import`* and *`AC-d: a run that wrote nothing
-  does not fail the import`* — **restated** as "never fails the pipeline, and never fails the boot"
-- *`returns the generation result on success`* · *`a deliberate no-op is not reported as a failure`*
-- *`passes the caller's loader through, and never its own`* — it captures `options.configLoader` and
-  checks that `force` is absent **from the argument of the substituted generator**, so it exists only
-  if the generator is substitutable. It is the single case that proves `generate?` is load-bearing,
-  and it must keep pinning both halves.
+**C — `conf.yaml`**
 
-### Exit code and the re-pay
+- **C1** the minimum shape `{domains: {count}}` validates and the seed reaches Stage A
+- **C2** `names` absent validates
+- **C3** a malformed `conf.yaml` fails **naming the file**, before any LLM call
+- **C4** an absent `conf.yaml` ⇒ `Config.conf` is `null` and `get()` still succeeds
+- **C5** `count` is bounded: 0, negative, non-integer and 10 are all rejected
 
-`db:ops:import` with no key now **exits 0**. Defensible — the command's name promises the *import*,
-the import succeeded, and the module's rule is that generation failure never fails the import — but
-defensible **only because** the warning compensates:
+**D — Stage A** (`packages/kpi-generator`)
 
-- **Stream: stderr.** `console.warn`, which Bun and Node both write there. Not `console.log`.
-- **Wording:** the existing no-marker warning (`import-composition.ts:286-290`) must be extended from
-  *"the next import will try again"* to *"no marker recorded, so the next import **and every boot**
-  over this same data will attempt the full run again (~10 min, 6 provider calls); check
-  `OPENCODE_API_KEY` and connectivity"*.
-- **The link:** with nothing recorded the next run does not match, so the attempt is **repeated in
-  full** — a loud, immediate, one-time configuration failure becomes a silent, repeating, paid one.
-  That is the cost exit 0 accepts, and it is only acceptable because the warning says it in those
-  words on stderr.
+- **D1** proposes exactly `count` domains, each satisfying `DomainDefinitionSchema`
+- **D2** the count is adjustable — `count: 3` yields 3
+- **D3** `names` seeds the identities; the model fills the remaining required fields
+- **D4** `names` absent ⇒ the model proposes the identities
+- **D5** a count or name-length mismatch is a hard failure, not a short catalogue
+- **D6** the ladder is used: a rejected entry is re-prompted with its reason, up to `maxRetries + 1`
+- **D7** a **transport** failure is reported, not re-prompted
+- **D8** Stage A spends the **shared** budget, and `count: 9` is the documented ceiling — worst case
+  `3 + 27 = 30`, **zero headroom**; `count: 6` is `21`
+
+**S — the registry**
+
+- **S1** a second `publish` throws — **through the real `servicesModule`**, not a test-supplied one, so
+  the object production uses is the object under test. This is only safe now that
+  `resetServicesForTests` is gone: the case publishes twice, asserts the throw, and lets the process
+  end. Deleting the global reset is what made the real registry testable, and this case is what closes
+  the last gap in the "enforced, by tests" claim.
+- **S2** a test-supplied registry leaves the process-wide one untouched — isolation proven by the
+  **absence** of a reset rather than by a reset's behaviour
+
+**B — the boot order, the flag, the instance** (each `boot()` with its own registry)
+
+- **B1** `kpis.length > 0` ⇒ skip; no LLM client constructed
+- **B2** empty layer + no log ⇒ Stage A then B, log written
+- **B3** empty layer + log present ⇒ skip — the no-loop case
+- **B4** `--force-gen` backs up **both** directories to `layer.bak` and clears both
+- **B5** a throw during generation **does not fail the boot** — the layer is served as it stands and
+  the log records the error
+- **B6** **an unreadable or invalid layer with a non-empty catalogue fails fast**, naming the cause —
+  the triage's other branch, and the one that makes the `kpis: []` fallback sound
+- **B7** the log names the backup path on a forced run
+- **B8** the **Stage A → `writeDomains` → Stage B handoff**: after Stage A the catalogue is on disk and
+  readable and Stage B runs over exactly it; an import failure propagates while the boot continues
+- **B9** the layer is read from disk exactly once per process, and `write()` refreshes the memo so a
+  later read sees the new KPIs
+- **B10** `getDataLayer()` / `getConfigLoader()` return the **same objects** the generator used —
+  identity, not equality
+- **B11** no fingerprint: a source-level assertion that the generation path hashes nothing
+- **B12** the first lines of boot name the absolute resolved root
+
+**46 = 10 re-expressed + 36 new subjects.** The rows are G4 + F5 + W7 + E3 + C5 + D8 + S2 + B12 = 46,
+of which 10 are the re-expressions above. The tree goes **59 → 46** counting the gate suite, or
+**59 → 42** excluding the G group, which is structural rather than behavioral.
+
+### The count, stated honestly
+
+The deleted mechanism got **33** cases (20 marker + 13 trigger). The two new surfaces — catalogue
+generation and the new verb — started at 6 and 5 and are now **8 and 7**, because both decide whether
+the layer exists at all and both had uncovered defects: Stage A's single un-retried call,
+`writeDomains`' null memo on the primary path, and the partial-catalogue hole. That is the asymmetry
+stated head-on: the old design's coverage argument explains the deaths, but it is an argument about a
+`sha256` comparison, not evidence about the new surfaces. The counts are raised, and only the
+case-by-case list above is offered as evidence.
 
 ## Verification
 
-- **Profile: `integration`** (with `pure` for slices 2, 3 and 5).
-- **Evidence:** the relocated + re-pointed cases per *Protection*; the boot-order suite over a real
-  `ConfigLoader` and a real filesystem; the one `packages/config` case; the type criterion; the
-  `import.meta.` gate; and one real rehearsal, launched through `bun run start`.
-- **Rationale:** the risk is ordering and interface shape, not DuckDB or Chroma. The two things
-  faked are the two external systems (a live engine pair, a paid provider), whose interfaces are
-  already typed and already faked. Everything local — the loader, the files, the fingerprint — is
-  real, because a mocked filesystem would be a strictly weaker witness for a claim that is *about
-  file bytes*. The boot-order suite uses a **real** `GenerationRecord` over a temp data file.
-- **What no test in this repository can catch:** every test runs unbundled, so `import.meta.url`
-  still resolves and `import.meta.main` is still true. **No test can catch the regression this reorg
-  exists to prevent** — hence the grep gate, and hence deleting the guard rather than narrowing the
-  pattern.
-- **The rehearsal is two boots, and it needs a key.** `apps/server/data/` holds only `bi.db` — no
-  `generation-marker.json`, and `git ls-files apps/server/data` is empty (gitignored at root
-  `.gitignore:41`). So the first boot takes the no-marker branch and **pays: ≈10 minutes, 6
-  provider calls**. Only the second boot skips. Without a valid `OPENCODE_API_KEY` the first boot
-  records nothing and *every* subsequent boot re-pays while waiting for a skip that cannot arrive.
-  Precondition: a completed `bun run db:ops:import` with a valid key, i.e. a marker on disk; then
-  `bun run start` twice, observing the skip and the served layer. This is the fail-open chain seen
-  from the other end, and the same pin answers both.
-- **The repository has no working linter, no working formatter, and a 1-error type baseline in a
-  dependency. The test suite is the only automated tripwire.** That is why slice 1 exists and why it
-  comes first.
+- **Profile: `integration`** (with `pure` for slices 2–4).
+- **Evidence:** the 46 cases, the type criterion, and one real rehearsal through `bun run start`.
+- **Rationale:** the risk is ordering, staging, atomicity, the budget and identity. The two things
+  faked are the two external systems. Everything local is real, because a mocked filesystem would be a
+  strictly weaker witness for a claim that is *about files and directories*.
+- **The rehearsal is two boots and needs a key.** The first boot **pays twice over** — Stage A's
+  ladder plus Stage B's, ≈10 minutes and ≈7 paid calls on the measured run. Only a second boot skips.
+  Without a valid `OPENCODE_API_KEY` the first boot writes the log anyway (F3), so every subsequent
+  boot skips into a permanently empty layer; the rehearsal must therefore verify that
+  `rm generated.log` plus clearing `kpis/` restores generation, and that `layer.bak` is on disk when
+  a forced run starts. A forced regeneration can legitimately produce a **different** layer against
+  identical data, because round-1 survival measured **57–97% run to run** on an identical prompt.
+- **Three accepted consequences at serve time:** `OPENCODE_API_KEY` is now a **serve-time**
+  dependency and `.example_env` ships it empty, so documented setup fails to boot when generation is
+  needed; without a key nothing is usable and the log makes it permanent; the first boot costs ≈10
+  minutes.
+- **Deployment precondition: a shared volume for the database and `CONFIG_ROOT`.** Otherwise each
+  replica generates its own layer, and with that survival spread "disagree" means materially
+  different layers from identical data.
+- **No working linter, no working formatter, a 1-error type baseline in a dependency, no CI.** The
+  test suite is the only automated tripwire, which is why slice 1 exists and why the structural claims
+  are cases rather than greps. `bun --filter=server run check-types` **exits 2 and that is expected**:
+  the criterion is the error *list* — **0 errors in `apps/server` files, total 1** — and **fixing that
+  dependency error would read as a regression.**
 
 ## Module Map
 
-Counts are in *Protection*; the "Verified through" column names the ledger rows instead of repeating
-numbers.
-
 | Responsibility | Owner | Interface / seam | Dependencies | Verified through |
 |---|---|---|---|---|
-| The boot order, once | `src/boot.ts` | `boot(deps: BootDeps): Promise<void>`; `BootDeps` **required, no defaults inside** | everything below | boot-order suite (slice 4) |
-| Real wiring + launch | `src/main.ts` (entry) | top-level `boot(realDeps())`; **no export, no guard** | resolver, data-access, loader, factory | rehearsal via `bun run start` |
-| Where things live | resolver | `resolvePaths(env?, base?)` → `{ metricLayerRoot, dataFile, schema?, excel? }` | `node:path` | *Protection* → relocated rows; the `import.meta.` gate |
-| The data layer's lifecycle | data-access module (relocated in slice 4) | `openDataLayer(): Promise<DataLayer>`; `DataLayer` = `{ data, health(), close() }` | `data-integration` | boot-order suite; rehearsal |
-| The operational dataset's shape | import module | `importOperationalData(data, { schemaPath, excelPath })` → table refs; `listImportedTables(data)` → names | `data-integration`, `xlsx`, `node:fs` | *Protection* → surviving rows; rehearsal |
-| **Import, decide, pay** | **generation gate** | `runGenerationGate(deps: GateDeps)` → `{ tables, generation }` | `kpi-generator`, `config`, the record, the import module | *Protection* → trigger + re-pointed marker rows |
-| What a run cost, and whether to pay again | generation record | `new GenerationRecord(dataFile)`; `decide(...)`; `record(decision, outcome)` | `node:fs`, `node:crypto` | *Protection* → re-pointed marker rows |
-| The operational import CLI | `scripts/import-ops-data.ts` | 2 positionals + `--force` | resolver, data-access, gate, **`kpi-generator`** (for `createZenClient`) | rehearsal |
+| The boot order, once | `src/boot.ts` | `boot(deps, registry = servicesModule)`; deps **required, no defaults inside** | everything below | B group |
+| Real wiring + launch | `src/main.ts` (entry) | top-level `boot(realDeps())`; **no export, no guard**; parses `--force-gen` | resolver, data-access, loader, factory | rehearsal |
+| **Where a tool gets its instances** | `src/services.ts` | `publish({dataLayer, configLoader})` once; `getDataLayer()` / `getConfigLoader()` | nothing | S + B10 |
+| Where things live | resolver | `resolvePaths(env?, base?)` → `{ root, dataFile, schema?, excel? }` | `node:path` | slice 2 |
+| **The layer's global config** | **`ConfigLoader` (`packages/config`)** | `Config.conf`; `readConf`; preserved by `stage()` and `withoutIds` | `js-yaml`, `zod` | C + W3 + E2 |
+| **Stage A — the catalogue** | `generateDomains` (`packages/kpi-generator`) | the ladder over the whole catalogue; a `CallBudget` and an `LLMClient` | data context | D group |
+| **Stage B — the KPIs** | `generateKPIs` (`packages/kpi-generator`) | **unchanged except that the budget is injected**; its input catalogue now exists | as today | B group |
+| What a run cost | the flag (`generated.log`) | existence only; never parsed | `node:fs` | F group |
+| The destructive step | `boot` | `layer.bak` backup of both dirs, cleared together; **restored by the user** | `node:fs` | B4, B7 |
+| The data layer's lifecycle | data-access module | `openDataLayer(): Promise<DataLayer>` | `data-integration` | B group; rehearsal |
+| The operational dataset's shape | import module | `importOperationalData(data, …)`; `listImportedTables(data)` | `data-integration`, `xlsx` | B8; rehearsal |
+| The catalogue on disk | `writeDomains` (`packages/config`) | one directory rename | staged-validate-commit | W group |
+| The operational import CLI | `scripts/import-ops-data.ts` | 2 positionals; **no `--force-gen`** | resolver, data-access, import | rehearsal |
+| The structural invariants | the gate suite | `node:fs` over the tree | — | G group |
 
 `kpi-generator → {config, data-integration}`, `server → {config, kpi-generator, data-integration}`,
-`config → {}` — **unchanged.** Nothing is added to any package; the CLI already imported
-`kpi-generator` at `import-ops-data.ts:32`. The CLI no longer names the import module: it asks the
-gate for the data refresh and the gate reaches the import module itself.
+`config → {}` — **unchanged.** No new package edge is created.
 
-The engine lifecycle is written **once**, in the data-access module, which both `main.ts` and the
-CLI call. `strictEngines: true` and the eager-Chroma requirement are attributes of one module rather
-than duplicated coordination in two callers — which is what deleting the singleton holder would
-otherwise have cost.
+## Open decisions needing the user's answer
 
-### Design constraints
-
-- **Coordination hidden from callers:** the marker path (derived from the data file, never passed
-  separately), the LLM client's construction and session, the import-before-decide ordering, and
-  every measured warning move *behind* the gate. A caller gets tables and a generation result; it
-  does not learn that a marker exists.
-- **Responsibilities deliberately separated:** engine lifecycle from dataset shape (infra vs.
-  operational schema); the paid step from the serving path (a reader must see the blast radius
-  without reading a comment); the **boot order** from the **real wiring**, so the order is testable
-  and the wiring — the one part with no seam — is the only untested part; and, because the import
-  inputs have no app-code default while the generated database has one, *resolution* from
-  *availability*, so "unconfigured" is an error naming a variable rather than a guess.
-- **Public surface justified by:** the gate is the only public entry point into paid work, with two
-  production callers. The record's two methods are the seam the tests already used
-  (`fingerprintDataFile` / `readMarker` / `writeMarker` / `recordRun` / `decideGeneration` collapse
-  into them); `MARKER_FILENAME`, `GENERATION_MARKER_VERSION`, `defaultDataFile`, and the two options
-  interfaces become private — **8 marker exports to 1 constructor and 2 methods.**
-- **Existing capabilities evaluated rather than reimplemented:** the bundler, the HTTP server, and
-  any process supervisor are stack capabilities the repo has not adopted and this card does not
-  invent. `ConfigLoader`'s existing memo invariant is reused as the correctness argument for step 5
-  rather than replaced with a reload mechanism. `bun run`'s own argument and environment handling is
-  the mechanism for the script default, not a hand-rolled parser.
-
-### Alternatives considered
-
-- **Folder per upstream package** (the proposed mechanism: *data-integration here, kpi-generator
-  there*). **Rejected: it orphans the workflow.** `import-composition.ts` coordinates all three
-  packages, so it belongs to no one folder, and `generation-marker.ts` *cannot* move to
-  `kpi-generator` — `surface.test.ts:74-88` fails any `node:fs` import there. The axis would file the
-  only code that crosses package lines next to the packages it calls. Cost of the chosen axis: a
-  reader expecting package-shaped folders learns one extra idea — the paid step is its own concern.
-  **A deliberate departure from the proposed mechanism, in service of the stated goal.**
-- **By lifecycle / cost class** (serving-time vs. offline-paid). **The honest runner-up.** It
-  separates the LLM from the serving path correctly, but under the settled decision the paid step is
-  no longer *offline* — it is the boot path — so the axis names a distinction that no longer exists.
-- **The CLI imports, the gate only decides.** Rejected: it makes *"fingerprint after the import"* a
-  rule two call sites must not break, and relocates the pin protecting it (`T22`) to a script with no
-  test harness. Cost of the adopted alternative: `tables` is `{}` at boot, and the gate's name covers
-  a step it does not always take.
-- **Test the stickiness rule below the gate** (delete `generate?`, drive `record` directly). Rejected:
-  the rule that matters is *"the gate writes a marker iff `llmCalls > 0`"*, a property of the gate,
-  not of the record — so the condition itself would go unpinned. `generate?` costs one optional field
-  and keeps the assertion where the behavior lives.
-- **Keep `ServiceContext` as the single holder, delete only the factory.** Rejected: it keeps the
-  throwing-global `data` seam that makes 3 of 4 seams look injectable and the fourth look like a
-  trap, plus a static class whose only state is an instance the boot already holds. Cost: two
-  doc-named concepts change, which the new ADR records. The eventual Hono layer must therefore be
-  built as a **factory that takes the resolved state** — the standard pattern, and the reason this is
-  the right direction rather than merely tidier.
-
-## The "one `ConfigLoader` per process" invariant: convention, not enforcement
-
-Stated plainly because an earlier version of this card credited a test with guarding it, and that
-test could not fail.
-
-- **Enforced and tested (within one process):** the gate and the serving read must use the **same
-  object**. A counting fake loader asserts the post-generation read reflects the write, with no
-  reload. This can fail.
-- **A convention, not an invariant (across the process):** `ConfigLoader`'s constructor is
-  `constructor(configPath: string)` (`config-loader.ts:216`); it has no registry and cannot see other
-  instances, so nothing can enforce "one per process." The CLI is a *separate process* by necessity,
-  so "constructed in exactly one place" is false as a repo-wide claim.
-- **Owner and tripwire:** the boot module owns it. **Where the next slice breaches it:** the Hono
-  route layer — a handler needing a KPI's metadata is the one thing in the app that would want the
-  layer, and `boot` holds it in a parameter. So the boot must **export** the resolved state (or pass
-  it into a route factory), and the review tripwire for that slice is: *no `new ConfigLoader` outside
-  the composition root.* Until that slice, the invariant is documentation.
+1. **Manual regeneration needs two deletions** (`rm generated.log` *and* clear `kpis/`), because step 5
+   short-circuits before the log is read. A one-deletion path would require consulting the log
+   **before** `kpis.length`, reopening the settled "files present, log absent ⇒ skip" case.
+2. **`data_example/` and `docs (deprecated)/` are untracked and unignored** — a bare `git add -A`
+   sweeps 3.4 MB of xlsx and 1,387 lines of Spanish design docs into a commit, and the boot script's
+   default import paths point at a directory a fresh clone does not have. Ignored, committed, or left
+   alone.
 
 ## Affected docs
 
-The line-level list lives in **`docs/tasks/server-boot-pipeline/00-affected-docs.md`**, keyed to
-files and assigned to slices. It was moved out of this card because it is a task list, not a design
-decision, and it duplicated slice 5's own commitment to update the affected references. What stays
-here is the four decisions those documents encode, which *are* design: **generation on boot**;
-**the replacement invariant**; **ENV/default path resolution**; and **the entry/boot split** — all
-four recorded in one new ADR that lands with slice 4, plus a one-line amendment to ADR-0001's
-trade-off.
-
-## Premise corrected
-
-The tests living in `src` are **not** misplaced, and the complaint's premise is wrong. Co-location
-is this repository's own convention — `docs/CONTEXT.md` *Conventions*, and all three workspace
-packages co-locate under `src/**/__tests__/`. The real defect is that `apps/server/package.json`
-defines **no `test` script**, so root `bun run test` (turbo `test`) never reaches 59 cases that pass
-today. Slice 1 fixes that in one line, without breaking the convention, and the convention survives
-the tree move because `__tests__` directories move with the modules they test.
-
-The twelve cases that die are all shallow, and *Protection* says so case by case. The forty-two
-marker/trigger cases are the dense, faithful ones — which is why this reorg is verifiable at all,
-and why every one of them is named there.
+The line-level table lives in **`docs/tasks/server-boot-pipeline/00-affected-docs.md`**. What stays
+here is the decision those documents encode: **the fixed-database invariant, the one-bit flag trigger,
+two-stage generation, the untracked layer root, `ConfigLoader` owning `conf.yaml`, and the simple
+backup** — recorded in one new ADR that lands with slice 4.
