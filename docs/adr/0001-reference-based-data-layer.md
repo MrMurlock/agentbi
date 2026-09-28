@@ -33,7 +33,7 @@ Rejected: any multi-row result would be poured into LLM context; references keep
 
 ## Rationale
 
-The reference-based package was built and documented first (`packages/data-integration/ARCHITECTURE.md`), and the server consumes it through a singleton `ServiceContext`. Keeping it framework-free lets it be unit-tested without Chroma/LLM infrastructure and reused by scripts (`db:ops:import`).
+The reference-based package was built and documented first (`packages/data-integration/ARCHITECTURE.md`), and the server consumes it through `openDataLayer()` and the instance registry in `src/services.ts` — *superseding* the `ServiceContext` singleton this line originally named, which ADR-0005's boot path replaced. Keeping it framework-free lets it be unit-tested without Chroma/LLM infrastructure and reused by scripts (`db:ops:import`).
 
 ## Consequences
 

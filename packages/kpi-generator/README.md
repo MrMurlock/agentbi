@@ -25,11 +25,28 @@ console.log(result.summary);
 candidate), `maxCalls` 30 for the whole run, `maxKPIsPerDomain` 5. Both bare specifiers above name
 workspace packages only from inside this repo; `"config"` also names an unrelated npm package.
 
-**This function has no trigger, no `force` and no idempotence. Calling it costs money and calling it
-twice costs twice.** Nothing here stops a second run, so **the caller owns the "at most once per data
-state" decision.** The command that gets this right is `bun run db:ops:import` from the repo root: it
-fingerprints the database the import just wrote and compares it with a marker. See
-`apps/server/src/services/import-composition.ts` before writing a second caller.
+**The 30 is for the whole *run*, not for this function.** Pass a `CallBudget` (see `createCallBudget`)
+and both stages of the server's boot share it: Stage A's worst case is 3 calls — one per ladder round at
+`maxRetries: 2` — and Stage B's is `count x 3`, so `count` is bounded at 9 with zero headroom.
+`llmCalls` / `llmAttempts` in a result are **that stage's own share**, measured as a delta across the
+call, because a per-stage field reporting the run total would attribute one stage's calls to the other.
+
+## Stage A -- the domain catalogue
+
+`generateDomains` is the other half of the run, and it is the half that has to succeed: the catalogue is
+the precondition for everything else, so a short catalogue is a hard failure rather than a smaller
+layer. It proposes, validates each entry against `DomainDefinitionSchema` and against the count, turns
+every rejection into a failure *with its reason*, and re-prompts on the same ladder. Transport failures
+sit **outside** the ladder -- reported, not re-prompted, with the reserved call handed back. It writes
+through `ConfigLoader.writeDomains` and touches no filesystem, which `surface.test.ts` enforces.
+
+## There is no trigger here
+
+Neither generator has a trigger, a `force`, or idempotence. Calling one costs money and calling it twice
+costs twice. **The caller owns the "at most once" decision**, and the one that does is the server's boot:
+it reads a one-bit presence flag beside the layer (`generated.log`) and consults it before calling. There
+is no fingerprint, no marker file and no digest anywhere in this package or the app. See
+`apps/server/src/boot.ts` before writing a second caller.
 
 `skipped[].kind` is one of `unknown-domain`, `existing-id`, `schema`, `no-rows`, `complex`,
 `transport`, `budget`, `bad-response` — the last is a *sustained* format failure, not one bad response,

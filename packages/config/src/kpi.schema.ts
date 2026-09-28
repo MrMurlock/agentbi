@@ -294,7 +294,10 @@ export const DomainDefinitionSchema = z.object({
  * count leaves fixed subagents with no metrics while still reading as success.
  * The ceiling's cost is stated by the caller, which knows the call budget.
  *
- * Package-private: the reader validates the file against it, nobody outside does.
+ * The **type** is exported (`ConfDefinition`) because a caller needs to name the seed; the **schema**
+ * is exported too, so that a generator can validate a *proposed* seed on every retry round against the
+ * same authority `readConf` uses. A locally restated copy of this shape would be a second authority on
+ * the root's configuration, which is the one thing this package exists to prevent.
  */
 export const ConfDefinitionSchema = z.object({
 	domains: z.object({

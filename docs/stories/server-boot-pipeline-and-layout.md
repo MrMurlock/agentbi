@@ -22,10 +22,12 @@ Settled, not gaps:
 - **A crash mid-run is recoverable by the operator** from the backup, so no ceremony is built to
   prevent it.
 
-**The layer root is untracked and stays that way.** `apps/server/.gitignore:35` already ignores
-`config/`; `44fc1e7` removed the config files, `abd8c89` untracked the folder, and
+**The layer root is untracked and stays that way.** `apps/server/.gitignore:35` ignores `config/`;
+`44fc1e7` removed the config files, `abd8c89` untracked the folder and added that line, and
 `git ls-files apps/server/config` is empty. `domains/` is **generated**. No committed artefact exists
-in the root, so **no gitignore work exists** and none is added.
+in the root, so there is nothing for this delivery to ignore — and **it adds no gitignore rule**:
+`git log -S 'config/' -- apps/server/.gitignore` attributes line 35 to `abd8c89`, which precedes the
+first delivery commit, and no commit from `edd0578` onward touches the file.
 
 **Non-goals:** no HTTP server, no bundler, no Dockerfile, no agent or tool surface, **no fingerprint
 in any form**, and **no discussion of the `packages/config` memo divergence** — permanently out of
@@ -50,11 +52,13 @@ was already true and is now load-bearing.
   exactly that catalogue, and `generated.log` is written.
 - Given an empty root **and** a `generated.log`, when the process boots, then nothing is generated —
   the no-loop case.
-- Given `--force-gen`, when the process boots, then `domains/` and `kpis/` are **both** backed up and
-  cleared, the whole layer is regenerated, and the log is rewritten. The **user** restores from the
-  backup if the run fails.
-- Given generation that **throws**, when the process boots, then the throw **does not fail the boot**:
-  the layer is served as it stands, the log records the error, and the backup is on disk untouched.
+- Given a run that clears the layer — `--force-gen` **or** the ordinary path on a catalogue with no
+  KPIs — when the process boots, then `domains/` and `kpis/` are **both** copied to `layer.bak` before
+  either is removed, the whole layer is regenerated, and the log is rewritten. The **user** restores
+  from the backup if the run fails.
+- Given generation that **throws**, when the process boots, then **the boot fails**: it names the
+  cause, states that the layer directories were cleared, and points at `--force-gen` and the backup.
+  It does not serve the memo, and it does not serve a freshly-read empty layer.
 - Given `policies`-free hand-cleared `kpis/` with the log deleted, when the process boots, then
   generation is **skipped** — step 5 fires before the log is consulted. See *Manual regeneration*.
 - Given a future tool that needs the data layer or the metric layer, when it asks, then
@@ -70,20 +74,35 @@ was already true and is now load-bearing.
 5. kpis.length > 0      → skip generation, go to 7
 6. kpis.length === 0
      generated.log exists → skip generation, go to 7          ← the no-loop case
-     absent              → back up domains/ + kpis/; clear both
+     absent              → back up domains/ + kpis/ to layer.bak; clear both
                           → Stage A (writeDomains) → Stage B
                           → write generated.log, success or throw
-7. serve. config + data-integration are the SAME objects the generator used
+7. serve. config + data-integration are the SAME objects the generator used.
+   A failed generation stops here: the boot throws (see *Step 7 on failure*).
 ```
 
-**First lines of boot: the absolute resolved root**, and after the generation decision, the backup
-path if one was taken. One line, observability only.
+**First lines of boot: the absolute resolved root**, and on **every** run that clears the layer, the
+backup path. One line each, observability only.
 
-**No shutdown after generating, and no restart fallback.** `ConfigLoader.write()` assigns `this.memo`
-on both exits — `config-loader.ts:334` on success, `:330` on a partial commit — so the read at step 7
-returns what the run committed, with no reload. The *equality* between memo and disk is not a claim
-this card makes. `generateKPIs` writes only through the loader (pinned by
-`packages/kpi-generator`'s `surface.test.ts`), so there is no second writer.
+**Step 7 on success: the memo is what the run committed.** `ConfigLoader.write()` assigns `this.memo`
+on both exits — `config-loader.ts:334` on success, `:330` on a partial commit — and `writeDomains()`
+likewise, so the read at step 7 returns the run's own work with no reload. The *equality* between
+memo and disk is not a claim this card makes.
+
+**Step 7 on failure: the boot fails.** When the generation outcome is `failed`, boot throws, naming
+the cause, that the layer directories were cleared, and the two recoveries — `--force-gen`, or the
+`layer.bak` the run took. It does **not** serve the memo, and it does **not** serve a freshly-read
+empty layer. The reasoning: serving an empty layer silently under-reports the metric layer, which is
+the exact hazard *The `get()` triage* exists to prevent — the same hazard reached from the other side.
+Failing loudly is the posture this design already takes everywhere else, and `--force-gen` is a
+reliable recovery. A `get()` on a root whose directories were just cleared would throw the both-empty
+error, so the only two things boot could serve are the pre-run memo (**stale** — it still describes the
+directories step 6 removed) or nothing. Neither is acceptable; the boot fails.
+
+**The ordinary path is not a soft `--force-gen`, and that is deliberate.** A root holding a catalogue
+with **no KPIs** takes step 6 on every boot, and step 6 clears it. That is what step 5's `kpis.length
+> 0` test means: the layer is either complete, or it is regenerated. Recovery from an ordinary run
+that fails is the backup or `--force-gen` — the same two options as a forced one.
 
 **Manual regeneration is two deletions, not one.** Deleting `generated.log` alone does **not**
 regenerate a populated layer, because step 5 short-circuits before the log is read. The normal path is
@@ -267,14 +286,50 @@ for a setting `.env` already owns. No format-version key: `CONFIG_FORMAT_VERSION
 
 `conf.yaml` is **optional**. Absent ⇒ `conf: null`, no throw, no default written by the package.
 *Justification:* an absent `conf.yaml` is a fresh root, not an error — the same reasoning that already
-governs a layer with domains and no KPIs. The app reads the seed as
-`config.conf?.domains ?? { count: DEFAULT_COUNT }`, with the default an app constant, so the package
-never invents a file.
+governs a layer with domains and no KPIs.
 
-**Exact memo behavior on every `write()` exit.** `write()` assigns `this.memo` at `:334` on success
-and `:330` on a partial commit, in both cases from the staged layer — and since `stage()` now copies
-`conf.yaml` when present, `conf` flows through unchanged. `writeDomains` assigns
-`{ conf: this.memo?.conf ?? null, domains: committed, kpis: … }`.
+### `getConf()` — a public accessor, and the two constraints on it
+
+**Decision: `ConfigLoader` exposes `getConf(): ConfDefinition | null`.** This is **not** new
+machinery and **not** a second reader: `readConfFile` (`config-loader.ts:147`) already reads that one
+named file with no layer validation, so the method exposes an internal that already exists. The ruling
+forbids **the app reading `conf.yaml` itself** — a second reader of the file — not **the app calling
+`ConfigLoader`**. An earlier version of this card conflated the two and called the fix forbidden; it
+is not.
+
+The defect it fixes: `readConfig` parses the seed at `:228` and then throws the both-empty error at
+`:238`, **discarding it**, so `boot.ts:288`'s `seedFrom(layer.conf)` fell through to
+`DEFAULT_DOMAIN_COUNT = 6` and a fresh root's `conf.yaml` was ignored on the one boot that creates the
+layer.
+
+**Constraint 1 — `getConf()` must not touch `this.memo`.** If it populated the memo, the `kpis: []`
+fallback in `writeDomains` stops being sound: the triage guarantees a cold-start `writeDomains` follows
+a both-empty throw, and a memo set from a *conf-only* read would no longer mean "the root held no
+KPIs". It reads and returns, and nothing more.
+
+**Constraint 2 — it reads the file, not the memo.** That is what makes it useful on the boot that
+needs it, where the memo is `null` or the pre-run layer.
+
+So `boot` reads its seed as `configLoader.getConf()?.domains ?? { count: DEFAULT_DOMAIN_COUNT }`, where
+the default stays an app constant. The app still never opens `conf.yaml`.
+
+### The second place: `writeDomains` must leave `conf` in the memo
+
+`config-loader.ts:471` assigns `{ conf: this.memo?.conf ?? null, … }`, so on a cold start **after Stage
+A commits**, the served memo reports `conf: null` for a root whose `conf.yaml` is on disk. `get()` and
+disk disagree about `conf` after every first run. Latent today because nothing read it — until
+`getConf()` did.
+
+**Fix: `writeDomains` sets `conf` from disk at commit time** — `conf: readConf(this.configPath)`. It is
+already an I/O verb, the file is already on disk and is the truth, and the alternative (a
+`getConf()`-shaped read) is the same read by another name. This is the only correct source: a root
+with `conf.yaml` *and* domains and no KPIs loads, so `layer.conf` is present there, while a cold
+start's memo is `null` — only the file answers both.
+
+**Exact memo behavior on every `write()` exit.** `write()` assigns at `:334` on success and `:330` on
+a partial commit from the staged layer, and `stage()` copies `conf.yaml` when present, so `conf` flows
+through unchanged. `writeDomains` assigns
+`{ conf: readConf(root), domains: committed, kpis: this.memo?.kpis ?? [] }`.
 
 ### The surface
 
@@ -362,23 +417,30 @@ first run takes.
 steps 5 and 6a and **regenerates the whole layer**, because Stage A regenerates the catalogue too —
 so it clears `domains/` **and** `kpis/`, together.
 
-**Backup: a single fixed name, `layer.bak`, overwritten on every forced run.** A fixed name is chosen
-over a timestamped one because the operator restores *the last attempt* by hand, and a pile of
-timestamped directories is a second thing to choose between under pressure. The cost is that only one
-generation back is retained, which matches "simple backup" and is stated.
+**The backup is taken whenever the layer is cleared — not only under the flag.** Step 6 clears
+`domains/` and `kpis/` on the ordinary path too (a catalogue with no KPIs fails step 5), and an
+unbacked `rm -rf` there is an irrecoverable destruction of a catalogue that may be the only copy. The
+user's ruling was *"do simple backup, restore manual by user"*; "only when a flag is set" was a
+refinement nobody asked for, and it is the difference between a recoverable and an unrecoverable
+destruction. One fixed name, `layer.bak`, **overwritten by every run that clears** — a fixed name
+because the operator restores *the last attempt* under pressure, and a pile of timestamped
+directories is a second thing to choose between. The cost: only one generation back is retained.
+
+Because generation is guarded by `generated.log`, the cost is paid **once per layer, not per boot**:
+a complete layer never reaches step 6.
 
 **Procedure, exactly as an operator runs it:**
 
 ```sh
-# before the forced run, or when a run has gone wrong:
-ls -d "$CONFIG_ROOT"                 # note the root; the boot log names it
+# after a run has gone wrong; the boot log named the root and the backup path
 mv "$CONFIG_ROOT/layer.bak/domains" "$CONFIG_ROOT/domains"
 mv "$CONFIG_ROOT/layer.bak/kpis"    "$CONFIG_ROOT/kpis"      # only if you want the old KPIs back
 rm "$CONFIG_ROOT/generated.log"                                  # so the next boot regenerates
 ```
 
-**The boot log names the backup path** on every forced run, so an operator who has to restore knows it
-exists without guessing the name.
+**The boot log names the backup path on every run that clears**, forced or not — the same one-line
+observability as the root line, and unconditional for the same reason: an operator restoring needs to
+know the backup exists without guessing the name.
 
 **There is no automatic restore.** The restore-on-throw mechanism, the `kpis.bak`-exists refusal and
 every ceremony attached to them are deleted. The user restores by hand. This is also why the
@@ -386,9 +448,9 @@ crash-window concern resolves: a partial catalogue, a half-cleared layer, or a f
 recoverable from the backup by the operator, so it need not be designed away.
 
 **"Rejected candidates can have no file on any path" still holds**, and now for a simpler reason: the
-directories are *moved aside* before the run, so `generateKPIs` sees an empty layer. Rejected
-candidates are never written (`generate.ts:663-690` commits only `accepted`), and the layer the run
-starts from is empty.
+directories are *copied aside and then removed* before the run, so `generateKPIs` sees an empty layer.
+Rejected candidates are never written (`generate.ts:663-690` commits only `accepted`), and the layer
+the run starts from is empty.
 
 ## Services module
 
@@ -534,7 +596,7 @@ Against the current tree: **`generation-marker.test.ts` 20, `import-composition.
 | a flag-write failure never fails the run | **F5** |
 | a failed flag-write does not claim the next run will skip | **F5** |
 | a successful flag-write does claim it | **F1** |
-| a failed *import* still propagates | **B9** |
+| a failed *import* still propagates | **deleted** — no subject. `boot` does not import, and `db:ops:import` is a separate process, so there is no import failure inside a boot for the intent to describe |
 
 ### New case labels
 
@@ -572,7 +634,10 @@ slice cannot undo them by accident:**
 
 - **F1** the log's **existence** alone decides: present ⇒ skip
 - **F2** written after a successful run, replacing previous contents
-- **F3** written after a **throw** — so a wrong `OPENCODE_API_KEY` is permanent until deleted
+- **F3** written after a **throw** — so a wrong `OPENCODE_API_KEY` is permanent until deleted. The
+  case must run against a **loaded** root (a catalogue with no KPIs — what a crashed prior run or
+  `--force-gen` leaves), not only `missingRoot()`: on a missing root the memo is `null` and the
+  fallback happens to be right, which is how the stale-memo defect hid
 - **F4** content is **never parsed**: arbitrary text is a valid log
 - **F5** a log-write failure never fails the run
 
@@ -586,6 +651,9 @@ slice cannot undo them by accident:**
 - **W5** **replace, not merge**: a domain the new proposal omits does **not** survive
 - **W6** the commit is one directory rename, so a partial catalogue is unrepresentable
 - **W7** `write(kpis)` still throws on a root with no domains — the preserved precondition
+- **W8** **`writeDomains` sets `memo.conf` from disk**, so a cold start's memo reports the root's
+  `conf.yaml` instead of `null` — the second of the two places where `get()` and disk disagreed about
+  `conf`, and the one `getConf()` exposed
 
 **E — the empty-root triage** (`packages/config`)
 
@@ -609,6 +677,9 @@ slice cannot undo them by accident:**
 - **C6** **the seed survives a `write()`** — `stage()` copies the root file into the staged replica, so
   the memo rebuilt from it keeps `conf`. This is what makes the `stage()` copy and the `withoutIds`
   preservation load-bearing, and it is the case the card's own list was missing
+- **C7** **`getConf()` returns the parsed seed without touching `this.memo`** — the two constraints
+  stated above, both pinned: the memo is untouched, and the seed comes back even when the layer does
+  not load, which is the only situation boot needs it in
 
 **D — Stage A** (`packages/kpi-generator`)
 
@@ -638,54 +709,53 @@ slice cannot undo them by accident:**
 - **B1** `kpis.length > 0` ⇒ skip; no LLM client constructed
 - **B2** empty layer + no log ⇒ Stage A then B, log written
 - **B3** empty layer + log present ⇒ skip — the no-loop case
-- **B4** `--force-gen` backs up **both** directories to `layer.bak` and clears both
-- **B5** a throw during generation **does not fail the boot** — the layer is served as it stands and
-  the log records the error
+- **B4** **any** run that clears the layer backs up **both** directories to `layer.bak` and clears
+  both — `--force-gen` and the ordinary path alike
+- **B5** a throw during generation **fails the boot**: the cause is named, the cleared directories are
+  named, and both recoveries (`--force-gen`, the backup) are pointed at. Neither the memo nor a
+  freshly-read empty layer is served
 - **B6** **an unreadable or invalid layer with a non-empty catalogue fails fast**, naming the cause —
   the triage's other branch, and the one that makes the `kpis: []` fallback sound
-- **B7** the log names the backup path on a forced run
+- **B7** the log names the backup path on **every** run that clears
 - **B8** the **Stage A → `writeDomains` → Stage B handoff**: after Stage A the catalogue is on disk and
-  readable and Stage B runs over exactly it; an import failure propagates while the boot continues
+  readable and Stage B runs over exactly it. Boot performs no import — `db:ops:import` is a separate
+  process
 - **B9** the layer is read from disk exactly once per process, and `write()` refreshes the memo so a
   later read sees the new KPIs
 - **B10** `getDataLayer()` / `getConfigLoader()` return the **same objects** the generator used —
   identity, not equality
 - **B11** no fingerprint: a source-level assertion that the generation path hashes nothing
 - **B12** the first lines of boot name the absolute resolved root
+- **B13** a **loaded** root — a catalogue with no KPIs, which is what a crashed prior run or
+  `--force-gen` leaves — is the case F3 and B5 are pinned against, because a missing root leaves
+  `this.memo === null` and the fallback happens to be right, which is how the stale-memo defect hid
+- **B14** a **fresh root's `conf.yaml` count reaches Stage A** — the seed is read through
+  `getConf()` rather than from the layer memo, so an operator's `count` is honoured on the one boot
+  that creates the layer
 
-**46 = 10 re-expressed + 36 new subjects.** The rows are the **G group (4: G1–G4)** + F5 + W7 + E3 +
-C5 + D8 + S2 + B12, which sum to **46**, and of those 46 **10** are the re-expressions mapped above.
-*(`G4` in an earlier draft of this line stood for the whole gate group rather than the single case G4,
-so the row list read as 43 and the stated total looked unsupported. Re-derived from the label lists
-above: 4 + 5 + 7 + 3 + 5 + 8 + 2 + 12 = 46; 46 − 10 = 36; 46 − 4 = 42.)* The tree goes **59 → 46**
-counting the gate suite, or **59 → 42** excluding the G group, which is structural rather than
-behavioral.
+**60 labels = 9 re-expressed + 51 new subjects**, from the group lists above: G(4) + R9 + F5 + W8 +
+E3 + C7 + D8 + S2 + B14 = 60. The tree goes **59 → 60** counting the gate suite. **All 60 are now
+implemented**; the corrective pass added the four that the earlier delivery had left as prose — W8, C7,
+B13 and B14 — and every figure below was re-measured after it. Two of the group
+countdowns — R9, the nine `resolvePaths` location/existence cases, and C6, the case that makes the
+`stage()` copy and `withoutIds` preservation load-bearing — were added by slices that had been
+implemented before this list was re-derived, and their absence is why an earlier version of this
+paragraph carried three competing totals.
 
-**Two slices added rows this section did not have, so the total has moved twice: the resolver's cases
-are **R9** and slice 3 added **C6**. The ledger is now `G(4) + R9 + F5 + W7 + E3 + C6 + D8 + S2 +
-B12 = 56`, of which **10** are the re-expressions — so 46 new subjects, and **56 − 4 = 52** excluding
-the G group.** *R9 is the
-nine `resolvePaths` location/existence cases in `apps/server/src/__tests__/resolve-paths.test.ts`,
-which slice 2's verification asked for as "the location/existence assertions" without labelling them:
-the two documented defaults, the two overrides and their independence, the import inputs being
-absent by design and verbatim when set, a blank value reading as unset, the `base` and `env`
-defaults, and resolving touching no filesystem. **C6** was not in the card's list at all: it is the
-case that makes the `stage()` root-file copy and the `withoutIds` preservation load-bearing, and
-without it neither edit is witnessed — the suite stayed green with both of them removed. The +1 in
-`packages/config` that slice 2 also lands is **E1** — the I/O-free constructor over a root that does
-not exist, whose rejection is pinned on the outer `Failed to load KPI configuration` wrapper the app's
-triage reads. Per-package, `packages/config` therefore runs **39 → 40** at slice 2 and **40 → 55** at
-slice 3 (W7 + C6 + E2, E3), not the 50 this card's affected-docs predicted.*
-
-**This ledger counts labels, not cases, and the two are not in step.** Most labels are one case;
-**D6 and D8 are not** — D6 ("the ladder is used") covers five cases and D8 ("the shared budget") five
-more, because each is a *mechanism* rather than a behaviour, and a mechanism needs its parts pinned
-separately: that the ladder runs, that it stops at `maxRetries + 1`, that a schema rejection
-reaches the model with its reason, that an unparseable answer is a failure rather than an empty
-catalogue, and — for D8 — one call per round, the `3 + count × 3` arithmetic, an exhausted budget
-naming its own cause, the `count` bound, and the seeded-name check. `apps/server` runs **75 passing
-cases across 8 files** and `packages/kpi-generator` **139 across 6**; the ledger is unmoved by any
-of them, because it never claimed to count cases.
+**These are labels, not cases, and the two are not in step.** Most labels are one case; **D6 and D8 are
+not.** D6 ("the ladder is used") is four cases and D8 ("the shared budget") five, because each is a
+*mechanism* rather than a behaviour, and a mechanism needs its parts pinned separately: that the
+ladder runs, that it stops at `maxRetries + 1`, that a schema rejection reaches the model with its
+reason, that an unparseable answer is a failure rather than an empty catalogue; and for D8, one call
+per round, the `3 + count × 3` arithmetic, an exhausted budget naming its own cause, the `count` bound,
+and the seeded-name check. **Measured, at the review of this delivery and again after the review's fixes:** `apps/server` runs
+**43 passing cases across 5 files** (`boot` 23, `resolve-paths` 9, `gates` 5, `data-access` 3,
+`services-registry` 3), `packages/config` **58 across 1**, and `packages/kpi-generator` **139 across 6**
+(`generate` 50, `prompt` 49, `context` 13, `domains` 16, `llm` 7, `surface` 4). D6 is **four** cases and
+D8 **five** — counted from the `test("D6:` / `test("D8:` titles, not from the labels. Two earlier
+versions of this paragraph were wrong: one claimed 75 across 8 for the server, and one gave D6 as five.
+The review's own corrections moved every server figure (`boot` 18 → 23, `gates` 4 → 5, `data-access` 7 →
+3) and `config` 55 → 58, which is why the numbers are re-measured rather than carried.
 
 ### The count, stated honestly
 
@@ -700,7 +770,8 @@ case-by-case list above is offered as evidence.
 ## Verification
 
 - **Profile: `integration`** (with `pure` for slices 2–4).
-- **Evidence:** the 46 cases, the type criterion, and one real rehearsal through `bun run start`.
+- **Evidence:** the labelled cases above, the type criterion, and one real rehearsal through
+  `bun run start`.
 - **Rationale:** the risk is ordering, staging, atomicity, the budget and identity. The two things
   faked are the two external systems. Everything local is real, because a mocked filesystem would be a
   strictly weaker witness for a claim that is *about files and directories*.
@@ -736,7 +807,8 @@ case-by-case list above is offered as evidence.
 | **Stage A — the catalogue** | `generateDomains` (`packages/kpi-generator`) | the ladder over the whole catalogue; a `CallBudget` and an `LLMClient`; **no filesystem** (`surface.test.ts` bans it) | data context, `config` | D group |
 | **Stage B — the KPIs** | `generateKPIs` (`packages/kpi-generator`) | **unchanged except that the budget is injected**; its input catalogue now exists | as today | B group |
 | What a run cost | the flag (`generated.log`) | existence only; never parsed | `node:fs` | F group |
-| The destructive step | `boot` | `layer.bak` backup of both dirs, cleared together; **restored by the user** | `node:fs` | B4, B7 |
+| The destructive step | `boot` | `layer.bak` copy of both dirs whenever the layer is cleared, cleared together; **restored by the user** | `node:fs` | B4, B7 |
+| The seed accessor | `ConfigLoader.getConf()` | `ConfDefinition | null`; **never touches `this.memo`** | `js-yaml`, `zod` | C7, B14 |
 | The data layer's lifecycle | data-access module | `openDataLayer(): Promise<DataLayer>` | `data-integration` | B group; rehearsal |
 | The operational dataset's shape | import module | `importOperationalData(data, …)`; `listImportedTables(data)` | `data-integration`, `xlsx` | B8; rehearsal |
 | The catalogue on disk | `writeDomains` (`packages/config`) | one directory rename | staged-validate-commit | W group |
@@ -745,6 +817,22 @@ case-by-case list above is offered as evidence.
 
 `kpi-generator → {config, data-integration}`, `server → {config, kpi-generator, data-integration}`,
 `config → {}` — **unchanged.** No new package edge is created.
+
+## Routed to the corrective pass, not to this card
+
+The review of the delivered tree raised six further findings. They are **corrective, not design** —
+each is a defect in code the five slices already wrote — so a developer pass owns them and this card
+records only that they are not lost:
+
+- **G3's ternary hole** (`gates.test.ts:257`) — the pattern does not see a ternary call site, so G3
+  can pass while a `publish` is hidden in one.
+- **The un-deleted `DataIntegrationFactory`** (`data-access.ts:59-111`) — slice 5 was to delete it.
+- **The dead `ran` field** (`generate.ts:88-95`).
+- **`llmCalls` mis-reporting** in `domains.ts` and `generate.ts`, which makes `generated.log` record
+  Stage A's calls as Stage B's.
+- **The stale `docs/CONTEXT.md` glossary at `:11`**, which is the exact inverse of the invariant at
+  `:79`.
+- **The stale fingerprint copy** in `docs/research/server-adoption-blockers.md:354,374-380`.
 
 ## Open decisions needing the user's answer
 

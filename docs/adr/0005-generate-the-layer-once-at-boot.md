@@ -67,13 +67,21 @@ names the absolute resolved root: observability, not a guard. A mistyped `CONFIG
 layer, and the boot log's root line is how that is noticed.
 
 **8. The layer root is untracked and stays that way.** No committed artefact exists in it, so there
-is nothing to commit and no `.gitignore` work to do. The root is generated output.
+is nothing to commit. `apps/server/.gitignore:35` ignores `config/`, and that line is **pre-existing**:
+`git log -S 'config/' -- apps/server/.gitignore` attributes it to `abd8c89` "untrack config folder",
+which precedes the first delivery commit, and no commit from `edd0578` onward touches the file. The
+root is generated output, and this decision adds no ignore rule.
 
-**9. A forced regeneration is one backup the operator restores by hand.** `--force-gen` moves
-`domains/` and `kpis/` together into `layer.bak` — a single fixed name, overwritten each time,
-because the operator restores the last attempt under pressure and a pile of timestamped directories
-is a second thing to choose between. There is **no automatic restore**: a partial catalogue, a
-half-cleared layer, or a failed run is recoverable by the operator, so it need not be designed away.
+**9. Clearing the layer is one backup the operator restores by hand.** Step 6 clears `domains/` and
+`kpis/` together — under `--force-gen` *and* on the ordinary path, since a catalogue with no KPIs
+fails step 5 — and both are copied to `layer.bak` first: a single fixed name, overwritten by every
+run that clears, because the operator restores the last attempt under pressure and a pile of
+timestamped directories is a second thing to choose between. Backing up only under the flag was a
+refinement nobody asked for, and it is the difference between a recoverable and an irrecoverable
+destruction; the cost is paid once per layer, not per boot, because `generated.log` keeps a complete
+layer out of step 6. There is **no automatic restore**: a partial catalogue, a half-cleared layer, or
+a failed run is recoverable by the operator, so it need not be designed away. The boot log names the
+backup path on every run that clears.
 
 ## Consequences
 

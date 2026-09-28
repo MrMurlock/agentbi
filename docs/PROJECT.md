@@ -12,7 +12,7 @@ Build an AI agent (thesis project) that answers business-intelligence questions 
 
 ## Problem
 
-Non-analysts cannot query operational systems directly, and an LLM writing arbitrary SQL at query time is unreliable and unsafe. AgentBI constrains the LLM to a vetted metric layer: domain-organized KPIs with fixed, parameterized SQL, so answers are grounded in vetted queries and results carry visualization metadata. The metric layer itself is produced by the system: an LLM proposes KPIs from the imported data at import time, each proposal's SQL is executed against that data, and only what returns rows is committed — so no KPI/SQL expertise is required per dataset. **The layer is machine-only and arrives empty**, so a first-time user sees 6 domains and 0 KPIs until a paid generation run fills it.
+Non-analysts cannot query operational systems directly, and an LLM writing arbitrary SQL at query time is unreliable and unsafe. AgentBI constrains the LLM to a vetted metric layer: domain-organized KPIs with fixed, parameterized SQL, so answers are grounded in vetted queries and results carry visualization metadata. The metric layer itself is produced by the system: at boot an LLM proposes the domain catalogue from the imported data, then proposes KPIs against exactly that catalogue, each proposal's SQL is executed against the data, and only what returns rows is committed — so no KPI/SQL expertise is required per dataset. **The layer is machine-only, generated, and untracked** — nothing in it is committed and the whole root arrives empty, so the first boot is a paid generation run and every boot after it skips.
 
 ## Users / stakeholders
 

@@ -353,6 +353,16 @@ not get wrong:
 
 ### 6.4 Decided: a run that writes nothing is idempotent, keyed on a data fingerprint
 
+> **SUPERSEDED — moot, and not corrected here.** Everything from this heading to the end of section 6
+> describes a mechanism that no longer exists: the `sha256` fingerprint, `generation-marker.json`,
+> `--force`, and the file-size diagnostic. Generation now runs **at boot** against a one-bit presence
+> flag beside the layer, and `--force-gen` on the entry point is the only override. See
+> `docs/adr/0005-generate-the-layer-once-at-boot.md` and
+> `docs/stories/server-boot-pipeline-and-layout.md`. The text is left exactly as written, so the
+> record of what was believed — and when — is not lost, and the claims above are read as history
+> rather than as a description of the current tree. *(One further note, already superseded even when
+> written: the stickiness rule below was reversed by the code to `llmCalls > 0`.)*
+
 **This was an open question and is now closed.** It is recorded as a decision rather than left
 hanging, because an open question that has been answered is worse than one that was never written —
 a future reader would otherwise re-litigate it or, worse, assume the old rule still holds.
@@ -456,12 +466,6 @@ by taste. The cost is real and worth naming: `generateKPIs` is no longer safe to
 so a direct caller who forgets to ask pays for every call — and `GenerateKPIsResult.ran: false` is now
 produced by the *caller* rather than by the generator.
 
-> **SUPERSEDED — moot, and not corrected here.** The paragraph below was already wrong when written:
-> it describes a stickiness rule the code had already reversed (`llmCalls > 0`, not "every call failed").
-> The whole mechanism it reasons about — the `sha256` fingerprint, `generation-marker.json`, `--force`,
-> and the file-size diagnostic — is now **deleted**, and generation runs at boot against a one-bit
-> presence flag. See `docs/adr/0005-generate-the-layer-once-at-boot.md`. The text is left as written so
-> the record of what was believed, and when, is not lost.
 
 **One thing is sticky that arguably should not be.** A run that completes with *every* call failing in
 transport — a wrong API key, say — records a marker like any other, so fixing the key does not by itself
