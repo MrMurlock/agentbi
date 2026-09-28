@@ -230,6 +230,26 @@ describe("ConfigLoader.get", () => {
 		);
 	});
 
+	it("constructs against a root that does not exist, and fails on the read", async () => {
+		// The app resolves its layer root before anything has created it — a fresh
+		// root is the normal first run — so construction has to survive a path that
+		// is not there yet. Only the empty string is refused, and refusing that in
+		// the constructor is what keeps the two failures distinguishable: this is
+		// about *when* the root is checked, not about whether it is valid.
+		//
+		// The rejection is pinned on the **outer** message. `get()` wraps every
+		// cause, and the app's cold-start triage reads this one by shape to tell
+		// "nothing here yet" from "here and broken" — so a change to the wrapper
+		// would move the app's policy without touching the package.
+		const missing = join(tmpdir(), "metric-layer-that-was-never-created");
+		expect(existsSync(missing)).toBe(false);
+
+		const loader = new ConfigLoader(missing);
+		expect(loader).toBeInstanceOf(ConfigLoader);
+		await expect(loader.get()).rejects.toThrow(/Failed to load KPI configuration/);
+		await expect(loader.get()).rejects.toThrow(/Configuration root .* does not exist/);
+	});
+
 	it("throws on a duplicate KPI id across two files, naming both", async () => {
 		const root = stageFixtureRoot();
 		cpSync(join(root, "kpis", "order_count.yaml"), join(root, "kpis", "order_count_copy.yaml"));

@@ -14,6 +14,22 @@ POSTGRES_PASSWORD=postgres
 POSTGRES_PORT=5432
 DATABASE_URL="postgresql://postgres:postgres@localhost:5432/agentbi?schema=public"
 
+### WHERE THE METRIC LAYER AND THE DATABASE LIVE ###
+# The one statement of both, read by src/resolve-paths.ts. A blank value means
+# "not configured", so copying this file as-is keeps the defaults below.
+# CONFIG_ROOT=""  -> apps/server/config/kpis  (created by boot if absent)
+# DUCKDB_PATH=""  -> apps/server/data/bi.db
+CONFIG_ROOT=""
+DUCKDB_PATH=""
+
+### OPERATIONAL IMPORT INPUTS ###
+# Supplied by the db:ops:import script, which defaults both to data_example/.
+# Set them here to override that default; the script's first two positional
+# arguments override these. There is no default for them in app code, because
+# data_example/ is untracked and a fresh clone does not have it.
+# OPS_SCHEMA_PATH=""
+# OPS_EXCEL_PATH=""
+
 ### RAG ###
 CHROMA_HOST=localhost
 CHROMA_PORT=8000

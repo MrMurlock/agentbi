@@ -14,9 +14,6 @@
 import { ServiceContext } from "./service-context";
 import type { DataReference } from "data-integration";
 
-const DEFAULT_SCHEMA_PATH = "./data_example/schema.sql";
-const DEFAULT_EXCEL_PATH = "./data_example/ops_db_export.xlsx";
-
 /**
  * The operational schema is written in SQLite dialect ("adapted from PostgreSQL
  * for SQLite compatibility"). The data-integration layer is analytical, so the
@@ -49,14 +46,32 @@ export class TestDataImporter {
 	 * Loads the schema SQL, then ingests each sheet of the XLSX export as a
 	 * durable base reference (id = table name). Re-running overwrites id-stably.
 	 *
-	 * @param schemaPath Path to schema SQL file (defaults to data_example)
-	 * @param excelPath Path to Excel data file (defaults to data_example)
+	 * Both paths are **required and have no default**: the caller resolves them, and
+	 * the package script's `OPS_SCHEMA_PATH` / `OPS_EXCEL_PATH` are where a default
+	 * lives. An absent path is reported by name below, because the alternative — a
+	 * `./data_example/…` literal — resolved against `apps/server/` and named a file
+	 * that was never there.
+	 *
+	 * @param schemaPath Path to the schema SQL file
+	 * @param excelPath Path to the XLSX export
 	 * @returns Dataset references for imported tables, keyed by table name
 	 */
 	static async importOperationalDatabase(
-		schemaPath: string = DEFAULT_SCHEMA_PATH,
-		excelPath: string = DEFAULT_EXCEL_PATH,
+		schemaPath: string | undefined,
+		excelPath: string | undefined,
 	): Promise<Record<string, DataReference>> {
+		if (schemaPath === undefined || excelPath === undefined) {
+			const missing = [
+				schemaPath === undefined ? "OPS_SCHEMA_PATH" : null,
+				excelPath === undefined ? "OPS_EXCEL_PATH" : null,
+			].filter((name): name is string => name !== null);
+			throw new Error(
+				`The operational import needs ${missing.join(" and ")}: pass them as the first two ` +
+					"`db:ops:import` arguments, or set them in the environment. There is no default in " +
+					"app code — `data_example/` is untracked, so a fresh clone has nothing to name.",
+			);
+		}
+
 		if (!ServiceContext.isInitialized()) {
 			throw new Error(
 				"ServiceContext not initialized. Call initialize() before importing test data.",

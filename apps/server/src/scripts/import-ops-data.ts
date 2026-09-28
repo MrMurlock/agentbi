@@ -21,33 +21,48 @@
  * This process constructs its **own** `ConfigLoader`: it reads the domain
  * catalogue with it and writes the generated KPIs through it, and it is the only
  * process here that writes. `main.ts` builds a separate one, which is what makes
- * the loader's memoization safe — no process both generates and serves.
+ * the loader's memoization safe — no process both generates and serves. Both get
+ * the layer root from `resolvePaths()`, so the two cannot disagree about it.
  *
- * Defaults point at data_example/ (the actual location of the schema and export).
+ * The import inputs are the operator's, in that order: the two positional
+ * arguments, then `OPS_SCHEMA_PATH` / `OPS_EXCEL_PATH`, then the default in the
+ * `db:ops:import` package script. **There is no default in this file** — the
+ * `./data_example/…` literal that used to be here resolved against this process's
+ * cwd, `apps/server/`, where that directory has never existed.
  *
  * Usage: bun run db:ops:import [schema.sql] [ops_db_export.xlsx] [--force]
  */
 
 import { ConfigLoader } from "config";
 import { createSessionId, createZenClient } from "kpi-generator";
-import { CONFIG_PATH } from "../config-path";
+import { resolvePaths } from "../resolve-paths";
 import { importOperationalDataWithGeneration } from "../services/import-composition";
 import { ServiceContext } from "../services/service-context";
 import { TestDataImporter } from "../services/test-data-importer";
 
-// Resolve paths relative to this module (the script may run with any cwd).
-// The metric-layer root comes from the app's own statement of where it lives,
-// shared with `main.ts`, so the process that generates and the process that
-// serves cannot read and write different layers.
-const repoRoot = new URL("../../../..", import.meta.url).pathname;
+// One resolution of where everything lives, shared with `main.ts` so the process
+// that generates and the process that serves cannot read and write different
+// layers. The import inputs are the operator's to give — see the precedence note
+// on `schemaPath` below.
+const paths = resolvePaths();
+
+// Precedence: a positional CLI argument, then `OPS_SCHEMA_PATH` /
+// `OPS_EXCEL_PATH`, then the default in the package script. The default is *not*
+// here: `data_example/` is untracked, so a fresh clone has nothing to name, and
+// a literal in this file resolved against the wrong base — `./data_example/…`
+// under `apps/server`, where it has never existed. The script supplies it as an
+// environment variable, so an operator who overrides the variable still wins.
 const positional = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
-const schemaPath = positional[0] ?? `${repoRoot}/data_example/schema.sql`;
-const excelPath = positional[1] ?? `${repoRoot}/data_example/ops_db_export.xlsx`;
+const schemaPath = positional[0] ?? paths.schema;
+const excelPath = positional[1] ?? paths.excel;
 const force = process.argv.includes("--force");
 
 async function main(): Promise<void> {
 	try {
-		await ServiceContext.initialize();
+		// Explicit, for the same reason as in `main.ts`: the cwd-relative default in
+		// `data-integration`'s schema names a different file depending on who
+		// started the process.
+		await ServiceContext.initialize({ structured: { databasePath: paths.dataFile } });
 
 		const health = await ServiceContext.healthCheck();
 		if (!health.overall) {
@@ -60,7 +75,7 @@ async function main(): Promise<void> {
 		const llm = createZenClient({ sessionId: createSessionId() });
 
 		const { tables, generation } = await importOperationalDataWithGeneration({
-			configLoader: new ConfigLoader(CONFIG_PATH),
+			configLoader: new ConfigLoader(paths.root),
 			schemaPath,
 			excelPath,
 			llm,

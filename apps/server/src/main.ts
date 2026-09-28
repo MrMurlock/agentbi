@@ -6,7 +6,7 @@
  */
 
 import { ConfigLoader, type Config } from "config";
-import { CONFIG_PATH } from "./config-path";
+import { resolvePaths } from "./resolve-paths";
 import { ServiceContext } from "./services/service-context";
 
 /**
@@ -14,13 +14,24 @@ import { ServiceContext } from "./services/service-context";
  */
 async function main() {
 	try {
+		// The app's one statement of where the layer and the database live, resolved
+		// once and used by everything below. `main.ts` and the import script are
+		// separate processes, so two spellings of the layer root would let the one
+		// that serves and the one that generates read and write different layers
+		// without either noticing.
+		const paths = resolvePaths();
+
 		console.log("Starting AgentBIv4 server...");
 
 		// Initialize data-integration service (DuckDB + ChromaDB only)
 		// NOTE: No automatic data import on startup
 		// Data will be imported through future API endpoints
 		console.log("Initializing data-integration service...");
-		await ServiceContext.initialize();
+		// The database path goes in explicitly. `data-integration`'s own default is
+		// the relative `./data/bi.db`, which resolves against the process's cwd — so
+		// leaving it unset would name a different file depending on who started the
+		// process, and one of them would silently open an empty database.
+		await ServiceContext.initialize({ structured: { databasePath: paths.dataFile } });
 		console.log("Data-integration service initialized successfully");
 
 		// Load KPI configuration after data/service init completes (never during).
@@ -31,7 +42,7 @@ async function main() {
 		// the import script, a different process — so its memoization is just a
 		// cache of the layer this process serves.
 		console.log("Loading KPI configuration...");
-		const configLoader = new ConfigLoader(CONFIG_PATH);
+		const configLoader = new ConfigLoader(paths.root);
 		let loaded: Config | undefined;
 		try {
 			loaded = await configLoader.get();

@@ -50,7 +50,10 @@ import { ServiceContext } from "./service-context";
 import { TestDataImporter } from "./test-data-importer";
 import { dirname, join } from "node:path";
 
-export type ImportDataFn = (schemaPath: string, excelPath: string) => Promise<Record<string, DataReference>>;
+export type ImportDataFn = (
+	schemaPath: string | undefined,
+	excelPath: string | undefined,
+) => Promise<Record<string, DataReference>>;
 export type GenerateFn = (options: GenerateKPIsOptions) => Promise<GenerateKPIsResult>;
 
 export interface ImportCompositionOptions {
@@ -60,6 +63,17 @@ export interface ImportCompositionOptions {
 	 * import script and `main.ts` are separate processes, and each owns its own.
 	 */
 	configLoader: ConfigLoader;
+	/**
+	 * The operational schema script and workbook, resolved by the caller.
+	 *
+	 * **No default here, and none is wanted.** `data_example/` is untracked, so a
+	 * fresh clone has nothing to name; and the `./data_example/…` literal this used
+	 * to carry resolved against the process's cwd — `apps/server/`, where that
+	 * directory has never existed — so a run that silently used the default failed
+	 * on a missing file rather than saying which variable was unset. The default
+	 * lives in the package script, which sets `OPS_SCHEMA_PATH` and
+	 * `OPS_EXCEL_PATH`, and an absent pair reaches the importer and is named there.
+	 */
 	schemaPath?: string;
 	excelPath?: string;
 	/**
@@ -92,9 +106,6 @@ export interface ImportCompositionResult {
 	tables: Record<string, DataReference>;
 	generation: GenerateKPIsResult | null;
 }
-
-const DEFAULT_SCHEMA_PATH = "./data_example/schema.sql";
-const DEFAULT_EXCEL_PATH = "./data_example/ops_db_export.xlsx";
 
 /**
  * A generation run that failed, as a result. The import is unaffected either way,
@@ -149,10 +160,10 @@ export async function importOperationalDataWithGeneration(
 	options: ImportCompositionOptions,
 ): Promise<ImportCompositionResult> {
 	const importData = options.importData ?? TestDataImporter.importOperationalDatabase;
-	const tables = await importData(
-		options.schemaPath ?? DEFAULT_SCHEMA_PATH,
-		options.excelPath ?? DEFAULT_EXCEL_PATH,
-	);
+	// Passed through as given, defaults and all. The two paths arrive undefined when
+	// the caller configured none, and the importer says which variable is missing
+	// rather than this module inventing a path that does not exist.
+	const tables = await importData(options.schemaPath, options.excelPath);
 
 	if (options.skipGeneration === true) {
 		return { tables, generation: null };

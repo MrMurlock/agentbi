@@ -551,11 +551,17 @@ above: 4 + 5 + 7 + 3 + 5 + 8 + 2 + 12 = 46; 46 − 10 = 36; 46 − 4 = 42.)* The
 counting the gate suite, or **59 → 42** excluding the G group, which is structural rather than
 behavioral.
 
-**The 46 has no row for slice 2's resolver cases, so the total is short of the tree by exactly the
-number of cases `resolvePaths` lands with.** The slice-2 verification asks for "the location/existence
-assertions" and assigns them no label, and this section is the single home of every count — so the
-gap is recorded rather than absorbed: whoever lands slice 2 states the resolver's count here and
-raises the total to match, or states why the resolver's cases are outside this ledger.
+**Slice 2 added a group this section had no row for, so the total moves: the resolver's cases are
+**R9**, and the ledger is now `G(4) + R9 + F5 + W7 + E3 + C5 + D8 + S2 + B12 = 55`, of which **10**
+are the re-expressions — so 45 new subjects, and **55 − 4 = 51** excluding the G group.** *R9 is the
+nine `resolvePaths` location/existence cases in `apps/server/src/__tests__/resolve-paths.test.ts`,
+which slice 2's verification asked for as "the location/existence assertions" without labelling them:
+the two documented defaults, the two overrides and their independence, the import inputs being
+absent by design and verbatim when set, a blank value reading as unset, the `base` and `env`
+defaults, and resolving touching no filesystem. The +1 in `packages/config` that slice 2 also
+lands is **E1** — the I/O-free constructor over a root that does not exist, whose rejection is
+pinned on the outer `Failed to load KPI configuration` wrapper the app's triage reads — and it moves
+that package's total 39 → 40.*
 
 ### The count, stated honestly
 
