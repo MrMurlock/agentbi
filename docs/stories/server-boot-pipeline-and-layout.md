@@ -445,6 +445,9 @@ scope.**
    at slice 5. A suite that runs red is a broken gate, so the runner reports G1/G3 as **pending**
    rather than failing until slice 5 — stated here so that is a decision, not an accident.
    verification: the 59 existing cases run; G2 and G4 green; G1/G3 pending with the counts above.
+   **Landed, and the pending state ended here.** G1 and G3 went green with this last slice: `import.meta.`
+   reached 0 and the loader and `publish` call sites reached 1 and 1. The root run therefore has **0
+   skips**, and any skip is a regression rather than a pending gate.
 
 2. **One statement of where things live.** The resolver (`CONFIG_ROOT`, `DUCKDB_PATH`, import
    inputs); the data file passed explicitly into `DataIntegration`; the script default added; the
@@ -485,7 +488,8 @@ scope.**
    `main.ts` builds the real deps, parses `--force-gen`, and calls `boot` at module top level, so
    **`import.meta.main` is deleted**. The `start` scripts land. The generation branch takes the
    `layer.bak` backup, clears `domains/` and `kpis/`, runs Stage A then B, and writes the log.
-   Deleted: `generation-marker.ts` (286 lines, 13 exports), `ServiceContext`, `DataIntegrationFactory`,
+   Deleted: `generation-marker.ts` (**286 lines, 12 exports** — 8 values and 4 types, counted before
+   deleting; an earlier draft of this line said 13), `ServiceContext`, `DataIntegrationFactory`,
    `importCompositionWithGeneration`, the barrel, `skipGeneration`, `test-data-importer.ts` — with
    `translateSqliteSchemaToDuckdb` (`:24-42`) **surviving** into the new import module — and
    `clearTestData` / `hasTestData` / `importCSV` / `createTestTable` (0 callers each).
@@ -755,7 +759,16 @@ case-by-case list above is offered as evidence.
    slice that moved `DataIntegrationFactory` to the data-access module: the literal is now typed as
    the real `ConfigOverrides`, so a rename there reds the case, and it asserts on the value and on
    the absence of `duckdb` rather than on a local echo.
-3. **`data_example/` and `docs (deprecated)/` are untracked and unignored** — a bare `git add -A`
+3. **A cold start cannot read `conf.yaml`, and this slice did not fix it** — `get()` parses the seed
+   and then throws the both-empty error, so the seed is discarded with the throw and boot's cold-start
+   sentinel has no `conf` to read. An operator who writes `conf.yaml` into a **fresh** root therefore
+   gets the app's default count (6), silently and without an error. The seed is reachable only in the
+   narrow window where the layer loads — a catalogue with no KPIs, which is what `--force-gen` leaves
+   behind. The fix needs a decision this card does not contain: either `ConfigLoader` returns the seed
+   alongside its both-empty throw, or the app is given a read for it, and the second is **forbidden** by
+   the ruling that `ConfigLoader` owns the file. Pinned as a case in `boot.test.ts` so the behaviour is
+   visible in the suite and not only here.
+4. **`data_example/` and `docs (deprecated)/` are untracked and unignored** — a bare `git add -A`
    sweeps 3.4 MB of xlsx and 1,387 lines of Spanish design docs into a commit, and the boot script's
    default import paths point at a directory a fresh clone does not have. Ignored, committed, or left
    alone.

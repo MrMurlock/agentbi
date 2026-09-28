@@ -78,7 +78,7 @@ FROM t
 
 **`k > 1` is unreachable in principle, not merely untested.** `rename`'s only per-target failure mode is a non-empty directory at the destination — exactly what the reader's scan selects (`config-loader.ts:94` filters on `name.endsWith(...)`, not file type) and what the replica copies, so any pre-existing fault is caught before the first `rename`. Other failures are whole-directory and land on file 1; `EXDEV` is impossible because staging is a sibling. Pinned by `config-loader.test.ts:504`: a fault on the **second** id of a three-KPI batch leaves the root byte-identical and never reaches the commit — **mutation-verified** (making `stage()` skip the copy fails it and 4 others), so the replica's fidelity is load-bearing. **The commit-order fix remains reasoning-only**: it manifests only under `SIGKILL`.
 
-**The root is a directory of files by convention, not by invariant.** A non-file at a KPI path is a hard failure for both reader and writer, reported not skipped; a non-empty `<id>.yaml` directory is a pre-existing condition both reject loudly, and it never degrades into a partial commit. **Memo invariant:** the memo always equals post-commit disk, including after a partial commit — the staged `Config` **minus the failed ids**, computed in memory. Staging is a sibling `mkdtemp` in a `finally`; `.gitignore` carries `.kpi-staging-*`.
+**The root is a directory of files by convention, not by invariant.** A non-file at a KPI path is a hard failure for both reader and writer, reported not skipped; a non-empty `<id>.yaml` directory is a pre-existing condition both reject loudly, and it never degrades into a partial commit. **What the memo holds after a write** is the staged `Config` **minus the failed ids**, computed in memory. *(An earlier draft of this line stated a further "memo invariant" equating it to post-commit disk. That claim is withdrawn and is not restated here or anywhere else; what the code does is described above and that is the whole of it.)* Staging is a sibling `mkdtemp` in a `finally`; `.gitignore` carries `.kpi-staging-*`.
 
 ## Resolved decisions
 
@@ -150,6 +150,13 @@ Committed to `docs/research/server-adoption-blockers.md` (**must be committed** 
 2. **Composition point.** `main.ts` constructs the single `ConfigLoader`, awaits `get()`, then constructs and wraps both tools.
 3. **Memoization caveat.** The first HTTP route that triggers generation in-process makes one process *both*. `write` updates the memo, so the common case is correct **provided that route receives the same injected loader**; it must not construct its own and must not add a TTL. If out-of-process config edits ever matter, that is the moment to add `reload`.
 4. **The lost capability**, named: `KPIQueryTool`, `ParameterSubstitution`, `KPIResultFormatter` — deleted, not unwired.
+
+> **SUPERSEDED.** This section records what the fingerprint trigger was and why it was chosen, kept
+> as history per the `0004` convention. The mechanism is **deleted**: the trigger is now the existence
+> of `generated.log`, generation runs at **boot** rather than on an import hook, and `--force` is gone
+> from `db:ops:import` in favour of `--force-gen` on the entry point. See
+> `docs/adr/0005-generate-the-layer-once-at-boot.md` and
+> `docs/stories/server-boot-pipeline-and-layout.md`. Not rewritten.
 
 ## Landed after the six slices: empty-result idempotence
 

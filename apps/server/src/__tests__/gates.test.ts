@@ -75,12 +75,83 @@ function isTestFile(file: string): boolean {
 	return relative(SRC_ROOT, file).split(sep).includes("__tests__");
 }
 
-/** `file:line` for every line of every production source file matching `pattern`. */
-function sitesOutsideTests(pattern: RegExp): string[] {
+/**
+ * Blank out every comment, **preserving line structure** so reported line numbers
+ * still point at the right place.
+ *
+ * Needed because G3 asks for **call sites** and a line inside a block comment is not
+ * one. `boot.ts` quotes the card's own boot order in its header, and that listing
+ * contains the token — so a gate that counted mentions would report two loaders for
+ * this repository where there is one, and would have been *wrong* rather than strict.
+ *
+ * G1 is deliberately **not** filtered this way: it bans the accessor as *text*,
+ * because the fragility it guards is a path that depends on this file's location and
+ * naming it in production prose invites the spelling back.
+ */
+function stripComments(source: string): string {
+	let out = "";
+	let inBlock = false;
+	let inLine = false;
+	let inString: '"' | "'" | "`" | null = null;
+	for (let i = 0; i < source.length; i += 1) {
+		const char = source[i] as string;
+		const next = source[i + 1] ?? "";
+		if (inBlock) {
+			if (char === "*" && next === "/") {
+				inBlock = false;
+				out += "  ";
+				i += 1;
+			} else {
+				// A newline is kept so every following line keeps its number.
+				out += char === "\n" ? "\n" : " ";
+			}
+			continue;
+		}
+		if (inLine) {
+			if (char === "\n") {
+				inLine = false;
+				out += char;
+			} else {
+				out += " ";
+			}
+			continue;
+		}
+		if (inString !== null) {
+			out += char;
+			if (char === inString && source[i - 1] !== "\\") inString = null;
+			continue;
+		}
+		if (char === "/" && next === "*") {
+			inBlock = true;
+			out += "  ";
+			i += 1;
+			continue;
+		}
+		if (char === "/" && next === "/") {
+			inLine = true;
+			out += "  ";
+			i += 1;
+			continue;
+		}
+		if (char === '"' || char === "'" || char === "`") {
+			inString = char;
+		}
+		out += char;
+	}
+	return out;
+}
+
+/**
+ * `file:line` for every line of every production source file matching `pattern`.
+ *
+ * `codeOnly` drops comments first, and is what the "call site" gates use.
+ */
+function sitesOutsideTests(pattern: RegExp, codeOnly = false): string[] {
 	const sites: string[] = [];
 	for (const file of walk(SRC_ROOT, hasCodeExtension)) {
 		if (isTestFile(file)) continue;
-		readFileSync(file, "utf-8")
+		const source = readFileSync(file, "utf-8");
+		(codeOnly ? stripComments(source) : source)
 			.split("\n")
 			.forEach((line, index) => {
 				if (pattern.test(line)) sites.push(`${rel(file)}:${index + 1}`);
@@ -185,29 +256,25 @@ const CONFIG_LOADER_SITE = /new\s+ConfigLoader\b/;
  */
 const PUBLISH_SITE = /\bpublish\s*\(\s*(?![^)]*\)\s*:)/;
 
-/**
- * The pending suffix on a skipped gate's name, counted on this run rather than
- * written into the label. A hardcoded number here is a claim that goes stale
- * silently; a computed one is wrong the moment the tree moves, in the output.
- */
-const pending = (...counts: number[]) => `(pending: ${counts.join(" and ")} today)`;
-
 describe("the server's structural gates", () => {
 	/**
 	 * G1: no `import.meta.` in `src/` outside `__tests__` — `import.meta.url`,
 	 * `.main` and `.env` alike, because the fragility is the cwd-relative path
 	 * and not any one accessor of it.
 	 *
-	 * PENDING until the last slice, and reported as pending rather than run.
-	 * Measured on the current tree it finds **4** sites — `main.ts:103`,
-	 * `generation-marker.ts:111`, `import-ops-data.ts:42`, `config-path.ts:17` —
-	 * and every one is deleted when generation moves to boot, so a failing
-	 * assertion here would be a red suite, and a red suite is indistinguishable
-	 * from a broken gate. The count in this comment is the one taken at authoring;
-	 * the count in the test name is recomputed on every run, so the day the two
-	 * disagree, the name says so and the assertion can be un-skipped.
+	 * **Green as of the slice that deleted the boot pipeline's predecessor.** It
+	 * was written pending and measured rather than red: the resolver took two of
+	 * the four sites (`config-path.ts` went with it, and `import-ops-data.ts` now
+	 * takes its paths from the resolver), leaving `main.ts`'s `import.meta.main`
+	 * guard and `generation-marker.ts`'s `import.meta.url`. Both died with the
+	 * mechanism they served — the guard because `boot` is now called at module top
+	 * level, the marker because the module is deleted.
+	 *
+	 * It is no longer skipped, so **a failure here is a real regression**: an
+	 * `import.meta.` in production code is a path that depends on the process's cwd
+	 * or on this file's own location.
 	 */
-	test.skip(`G1: no import.meta. outside __tests__ ${pending(sitesOutsideTests(IMPORT_META_SITE).length)}`, () => {
+	test("G1: no import.meta. outside __tests__", () => {
 		expect(sitesOutsideTests(IMPORT_META_SITE)).toEqual([]);
 	});
 
@@ -240,22 +307,18 @@ describe("the server's structural gates", () => {
 	 * instead of on a convention. Nothing in a test file can construct one: the
 	 * suites substitute their own instances.
 	 *
-	 * PENDING until the last slice, and reported as pending rather than run.
-	 * Measured on the current tree it finds **2** `new ConfigLoader` sites —
-	 * `main.ts:34` and `import-ops-data.ts:63` — and generation collapsing onto
-	 * the boot path is what takes the second away.
+	 * **Green as of the slice that landed `boot`.** It was pending and measured
+	 * while it was written: the tree had **2** `new ConfigLoader` sites and **0**
+	 * `publish` call sites, because the registry's interface and its factory
+	 * *declare* `publish` and nothing called it until `boot` did. Both counts are
+	 * now one, and the second loader went when the import CLI stopped owning one.
 	 */
-	const loaderSites = sitesOutsideTests(CONFIG_LOADER_SITE);
-	const publishSites = sitesOutsideTests(PUBLISH_SITE);
-	test.skip(
-		`G3: one new ConfigLoader and one publish ${pending(loaderSites.length, publishSites.length)}`,
-		() => {
-			expect({ configLoader: loaderSites, publish: publishSites }).toEqual({
-				configLoader: [expect.any(String)],
-				publish: [expect.any(String)],
-			});
-		},
-	);
+	test("G3: one new ConfigLoader and one publish call site", () => {
+		expect({
+			configLoader: sitesOutsideTests(CONFIG_LOADER_SITE, true),
+			publish: sitesOutsideTests(PUBLISH_SITE, true),
+		}).toEqual({ configLoader: [expect.any(String)], publish: [expect.any(String)] });
+	});
 
 	/**
 	 * G4: the global service reset (named in `GLOBAL_SERVICE_RESET`) does not

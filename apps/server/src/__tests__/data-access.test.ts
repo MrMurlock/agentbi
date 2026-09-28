@@ -9,14 +9,15 @@
  * was one `data-integration` has never had, and nothing ever reached the real
  * schema to notice. The shape is now taken from the real type, so a rename there
  * would red this case instead of passing beside it. (Open item 2 in the boot-pipeline
- * card; closed here, when the factory moved to `src/data-access.ts`.)
+ * card; closed at slice 4, when the factory moved to `src/data-access.ts`. Moved here at slice 5,
+ * when `src/services/` was deleted — this is a statement about `src/data-access.ts`.)
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConfigOverrides } from "data-integration";
-import { DataIntegrationFactory, openDataLayer } from "../../data-access";
+import { DataIntegrationFactory, openDataLayer } from "../data-access";
 
 describe("DataIntegrationFactory", () => {
 	beforeEach(async () => {
@@ -68,7 +69,7 @@ describe("DataIntegrationFactory", () => {
 		// the whole point of this module, and it means a real `initialize()` heartbeats
 		// ChromaDB. This suite must stay runnable with no infra, so the guarantee is
 		// pinned where it is actually made.
-		const source = readFileSync(join(import.meta.dir, "..", "..", "data-access.ts"), "utf-8");
+		const source = readFileSync(join(import.meta.dir, "..", "data-access.ts"), "utf-8");
 		const body = source.slice(source.indexOf("export async function openDataLayer"));
 
 		// The config is passed through untouched: no default path invented here, which

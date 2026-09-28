@@ -31,9 +31,12 @@ An optional caller-supplied key recorded per lineage node — the performing con
 The fixed e-commerce-style source schema (`data_example/schema.sql`, exported to `ops_db_export.xlsx`) imported into DuckDB by the server-side operational import (server composition over the package's public operations; the SQLite-dialect schema is translated, the XLSX export carries the data). Import translation strips FK constraints, so all relational knowledge must be derived from naming patterns, value-overlap evidence, and column semantics — never database FK metadata. KPI SQL runs against those durable base references.
 
 **KPI generation**:
-The explicit hook at the end of a successful operational import, and the only way the metric layer is ever produced. It reads the committed domain catalogue, builds a data context (relations, columns, statistics, value sets) **once**, asks an LLM to propose KPIs per domain, **executes every proposal's SQL against the real data**, feeds the engine's own error text back for up to 3 attempts, and commits what returns rows through `ConfigLoader.write`. Read-only toward data; failure never fails the import. Its trigger is **a fingerprint of the input data**, not the layer's contents: a `sha256` of the database the import just wrote, recorded beside it, so the same data is never paid for twice and new data always regenerates. A run that **completed at least one LLM call** is recorded whatever it produced — including one that certified nothing, which is what makes the cost stop. A run where **no call completed**, or that crashed, records nothing, so a wrong API key or a transient outage is not made permanent. `db:ops:import --force` regenerates regardless, and is the only way to retry a run that produced nothing. _Formerly_ the "discovery pipeline", which persisted a knowledge map, ran a deterministic certifier and deployed atomically against a marker file — all deleted.
-
-**Generation acceptance bar**:
+A **boot-time, two-stage production** of the metric layer, and the only way the layer is ever produced.
+The **database is fixed**: its schema never changes and data is only ever added on top of the same
+initial dataset, so a KPI that exists and works keeps working and new data never regenerates. **Stage A**
+(`generateDomains`) proposes the domain **catalogue** and commits it whole; **Stage B** (`generateKPIs`)
+proposes the KPIs over exactly that catalogue. Both stages spend one shared `CallBudget`, and the
+domain catalogue is **generated** rather than committed, so the layer root holds no tracked artefact.
 `rowCount > 0` on a real read-only execution probe, plus a well-formed id (a readable slug) and a declared `domain`. It is **not** semantic correctness: DuckDB does not validate enum membership on a `VARCHAR` column, so a filter naming a value the column never takes returns 5,952 of 5,972 rows with no error and passes the bar. The bar is also only as good as the **parameters** the probe binds — an earlier run bound every date to a pre-data window and rejected 16 of 21 candidates for a reason unrelated to the model, which reads as a 19% survival rate. _Avoid_: certification (deleted, and nothing certifies anything now).
 
 **MetricResult** (design term):
@@ -73,10 +76,10 @@ The presentation structure a KPI resolves to: metric, value, unit, period, dimen
 - Visualization type comes from configuration; the system never infers or recommends one at runtime.
 - Data operations return references by default; raw data is resolved only deliberately; generation access is read-only and lineage-non-recording.
 - KPIs must be computable from the operational (or ingested) schema — a proposal that cannot be executed against the data is discarded, not approximated.
-- A KPI belongs to exactly one subagent; the 6 domain identities are fixed and committed; reports may combine across subagents.
-- `ConfigLoader.write` commits only after the **complete** post-commit layout validates on a staged replica, and is **last-wins** on collision; the memo always equals what is on disk, including after a partial commit. Every failure mode is monotone in the added direction, so a partial commit cannot produce a layout the reader rejects.
-- **One `ConfigLoader` per process.** `get()` memoizes with no `reload` and no TTL, so a second instance is a second memo — divergence with no error to notice it by. No process both generates and serves.
-- No automatic data import at server startup; imports are explicit (`db:ops:import`, future API endpoints), and generation hooks the import, not startup. Generation failure never fails the import.
+- A KPI belongs to exactly one subagent; the domain identities are **generated** by Stage A rather than fixed and committed, and the domain-to-subagent mapping is what makes a short catalogue a hard failure; reports may combine across subagents.
+- `ConfigLoader.write` commits only after the **complete** post-commit layout validates on a staged replica, and is **last-wins** on collision. Every failure mode is monotone in the added direction, so a partial commit cannot produce a layout the reader rejects.
+- **One `ConfigLoader` per process — enforced by tests, not by convention.** The gate suite asserts one `new ConfigLoader` call site, one `publish` call site, that a second `publish` throws, and that the app contains no global test reset. `boot` publishes each instance as it constructs it and `getDataLayer()` / `getConfigLoader()` read it back, so every production call site shares one instance.
+- The metric layer is **generated once, at boot**: `main.ts` calls `boot()` at module top level, which opens the data layer, reads the layer, and — if it holds no KPIs and `generated.log` is absent — clears `domains/` and `kpis/` together and runs Stage A then Stage B. The trigger is the log's **existence**; its contents are never parsed. A **generation failure never fails the boot** — the layer is served as it stands and the log records the error, which is what makes a wrong `OPENCODE_API_KEY` permanent until `rm generated.log` or `--force-gen`.
 
 ## Conventions
 
