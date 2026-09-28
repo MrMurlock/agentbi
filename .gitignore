@@ -40,3 +40,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # runtime databases
 apps/server/data/
 packages/data-integration/data/
+# untracked sample data the import defaults point at; 3.4MB of xlsx, not a source artefact
+data_example/
+# superseded doc location, kept as a design source of truth; untracked, do not delete
+docs (deprecated)/
