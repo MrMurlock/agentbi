@@ -261,7 +261,16 @@ export const KPIDefinitionSchema = z.object({
 	provenance: KPIProvenanceSchema.optional(),
 });
 
-/** Package-private: the reader validates domain files against it, nobody outside does. */
+/**
+ * One domain's identity and responsibility.
+ *
+ * Public because the domain catalogue is now **generated**, and a generator has to
+ * decide whether a proposed entry is a valid domain on every retry round — long
+ * before anything is committed. A generator that restated this shape locally would
+ * be a second authority on it, which is the one thing this package exists to
+ * prevent. Exported for *validation*; nothing outside here writes a domain file,
+ * which stays `ConfigLoader.writeDomains`' alone.
+ */
 export const DomainDefinitionSchema = z.object({
 	id: slug,
 	name: z.string(),

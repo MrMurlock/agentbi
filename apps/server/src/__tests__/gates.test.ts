@@ -171,7 +171,19 @@ function describeChain(chain: string[]): string {
 const IMPORT_META_SITE = /import\.meta\./;
 /** G3's two subjects — the loader's construction and the registry's one publication. */
 const CONFIG_LOADER_SITE = /new\s+ConfigLoader\b/;
-const PUBLISH_SITE = /\bpublish\s*\(/;
+/**
+ * A `publish` **call site**, not a declaration of one.
+ *
+ * The card asks for "one `publish` call site", and the distinction is load-bearing: the
+ * registry's interface and its factory each *declare* the method, so a pattern that
+ * matched `publish(` blindly would count those two and could never reach the one call
+ * `boot` makes — G3 would be unreachable rather than merely red.
+ *
+ * The lookahead rejects the declaration shape, which is a parameter list closed by `)`
+ * and then a `:` for the return type. A call's argument list is closed and then
+ * followed by `;`, `,` or `)`.
+ */
+const PUBLISH_SITE = /\bpublish\s*\(\s*(?![^)]*\)\s*:)/;
 
 /**
  * The pending suffix on a skipped gate's name, counted on this run rather than

@@ -70,7 +70,7 @@ Lands in **slice 4**. Plus a one-line amendment to `docs/adr/0001:50` (the cwd-r
 | `docs/stories/kpi-generation-package.md:154-197` | *"Landed after the six slices: empty-result idempotence"* — a historical record. Mark **superseded** with a pointer to the new ADR, following the `0004` convention; do not rewrite the history |
 | `docs/research/server-adoption-blockers.md:459-462` | Already stale before this change (it calls every-transport-failure *sticky*, which `llmCalls > 0` reversed) and now **moot** — the mechanism is gone. Note it as moot; do not correct the mechanism |
 | `packages/config/src/config-loader.ts:157-159` | The class doc states *"A root with no domains **and** no KPIs is a misconfiguration and throws"* and *"a root with domains and no KPIs is the normal cold start"*. The **second** half is now the misconfiguration; rewrite the doc to say the predicate is unchanged and the *app* reads it as cold start |
-| `packages/config/src/index.ts:4` | *"six values and nine types"* — one value is added (`writeDomains`) |
+| `packages/config/src/index.ts:4` | *"six values and nine types"* — `writeDomains` is a **method**, so it does not move the value count; slice 3 adds the `ConfDefinition` **type** and slice 4 adds `DomainDefinitionSchema` as a **value**, so the sentence ends at **"seven values and ten types"** |
 | `packages/config/README.md:12,19-20` | The surface sentence and the `get()` cold-start description need the same two corrections |
 
 ### Not affected (checked)
@@ -100,7 +100,14 @@ becomes **0** at slice 5, since every `apps/server` suite is deleted.
   which the list omits entirely), and the **card's own claim that a missing `stage()` copy fails every
   `write()`** — it does not, because `conf.yaml` is optional, and the consequence is silent memo loss
   instead. That is what case **C6** now pins, and C6 is a label the card did not have
-- **Slice 4** — the new ADR; `AGENTS.md:34`; `docs/CONTEXT.md:78` (first half)
+- **Slice 4** — the new ADR (**`docs/adr/0005-generate-the-layer-once-at-boot.md`**, landed) and the
+  one-line amendment to `docs/adr/0001:50`; `AGENTS.md:34`; `docs/CONTEXT.md:78` (first half).
+  **Three lines the list did not anticipate**, all falsified by the slice landing: `AGENTS.md:7`
+  (it still named the slice-2-deleted `config-path.ts` and did not list `services.ts`,
+  `resolve-paths.ts` or `data-access.ts`); `AGENTS.md:9` (kpi-generator was one generator, and is
+  two); `AGENTS.md:27` (the count line, now 8 files / 75 cases). Plus **`packages/config/src/index.ts`
+  and `kpi.schema.ts`**, because Stage A cannot validate against a package-private schema — see the
+  card's *The surface*
 - **Slice 5** — everything else, including `AGENTS.md:19,37,50-60`, `docs/CONTEXT.md:34,48,52,53,54,67,77,78,79`,
   the `kpi-generation-package.md` supersession note, and the two research-doc notes. **Two things were
   moved here rather than left in slice 3's list:** the app's *root creation* and its *both-empty /

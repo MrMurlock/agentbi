@@ -1,16 +1,17 @@
 /**
  * `config` — the metric layer's contract and the reader/writer of its layout.
  *
- * The whole public surface, deliberately: six values and ten types. Anything a
- * consumer needs beyond this — the per-file schemas, the SQL validator, the
- * read helpers — is internal, so the layer's shape cannot be depended on
- * piecemeal from outside it.
+ * The whole public surface, deliberately: seven values and ten types. Anything a
+ * consumer needs beyond this — the per-KPI read helpers, the SQL validator — is
+ * internal, so the layer's shape cannot be depended on piecemeal from outside it.
  *
- * The six values are unchanged by `writeDomains`, which is a **method** on
- * `ConfigLoader` rather than a function, so it adds to the class's surface and
- * not to the module's. The tenth type is `ConfDefinition`, the shape of the
- * root's `conf.yaml`; the schema behind it stays private, like every other
- * per-file schema here.
+ * `writeDomains` is a **method** on `ConfigLoader` rather than a function, so it adds to
+ * the class's surface and not to the module's. The seventh value is
+ * `DomainDefinitionSchema`, which became public when catalogue *generation* arrived: Stage A
+ * has to decide whether a proposed entry is a valid domain on every retry round, long before
+ * anything is committed, and a locally restated copy of this schema would be a second
+ * authority on the domain shape — the exact thing the package exists to prevent. It is
+ * exported **read-only in intent**: nothing outside the package writes a domain file.
  */
 
 export type { WriteResult } from "./config-loader";
@@ -28,6 +29,7 @@ export type {
 } from "./kpi.schema";
 export {
 	CONFIG_FORMAT_VERSION,
+	DomainDefinitionSchema,
 	KPIDefinitionSchema,
 	OUTPUT_FORMATS,
 	PARAMETER_TYPES,

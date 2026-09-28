@@ -5,15 +5,15 @@
  * This acts as the main entry point for service access across the application.
  */
 
-import { DataIntegrationFactory } from "./data-integration-factory";
-import { DataIntegration } from "data-integration";
+import { DataIntegrationFactory } from "../data-access";
+import type { DataLayer } from "../data-access";
 import type { ConfigOverrides } from "data-integration";
 
 /**
  * Service context for managing application services
  */
 export class ServiceContext {
-	private static dataIntegrationService: DataIntegration | null = null;
+	private static dataIntegrationService: DataLayer | null = null;
 	private static initialized = false;
 
 	/**
@@ -41,9 +41,9 @@ export class ServiceContext {
 	/**
 	 * Get the DataIntegration instance
 	 * @throws Error if services haven't been initialized
-	 * @returns DataIntegration instance
+	 * @returns The open data layer
 	 */
-	static getDataIntegration(): DataIntegration {
+	static getDataIntegration(): DataLayer {
 		if (!this.initialized || !this.dataIntegrationService) {
 			throw new Error(
 				"ServiceContext not initialized. Call initialize() first.",

@@ -78,11 +78,23 @@ describe("the kpi-generator dependency boundary", () => {
 	});
 
 	test("writes the metric layer only through config, never around it", () => {
-		// The one allowed way to touch the layer: `ConfigLoader.write`. Asserted on
-		// the call rather than the import, because importing `config` and then
-		// writing files itself would satisfy the boundary above.
+		// The one allowed way to touch the layer: `ConfigLoader.write` for a KPI and
+		// `ConfigLoader.writeDomains` for a catalogue. Asserted on the call rather
+		// than the import, because importing `config` and then writing files itself
+		// would satisfy the boundary above. **Both** writers, since Stage A is a second
+		// place a layer file could be written and the catalogue is the one this
+		// package most wants to keep its hands off.
 		const generate = readFileSync(join(SOURCE_DIR, "generate.ts"), "utf-8");
 		expect(generate).toContain("configLoader.write(");
-		expect(generate).not.toMatch(/writeFileSync|appendFileSync|createWriteStream/);
+		const domains = readFileSync(join(SOURCE_DIR, "domains.ts"), "utf-8");
+		expect(domains).toContain("configLoader.writeDomains(");
+		// And neither reaches around it.
+		for (const file of ["generate.ts", "domains.ts"]) {
+			const source = readFileSync(join(SOURCE_DIR, file), "utf-8");
+			expect({ file, writesFiles: /writeFileSync|appendFileSync|createWriteStream/.test(source) }).toEqual({
+				file,
+				writesFiles: false,
+			});
+		}
 	});
 });

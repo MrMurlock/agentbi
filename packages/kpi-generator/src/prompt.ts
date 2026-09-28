@@ -196,3 +196,138 @@ export function parseCandidates(raw: string): { candidates: unknown[]; malformed
 		return { candidates: [], malformed: true };
 	}
 }
+
+/* ── Stage A: the domain catalogue ─────────────────────────────────────────── */
+
+/**
+ * What Stage A is asked for, and the one knob that matters.
+ *
+ * `count` is passed as a **number, not a hint**, and the wording says "exactly
+ * N" because a catalogue shorter than the count is a hard failure the caller
+ * treats as fatal: the domain-to-subagent mapping is fixed, so a three-domain
+ * layer means three subagents with no metrics and nobody would be told. A prompt
+ * that merely asked for "about N" would make that failure the model's to avoid
+ * rather than the caller's to detect, and the caller cannot retry for free.
+ */
+export interface DomainProposalPromptOptions {
+	count: number;
+	/**
+	 * Identities to seed. When present the model fills in the remaining fields and
+	 * must not invent identities; when absent it proposes all of them, which is why
+	 * the constraint is conditional rather than always stated.
+	 */
+	names?: readonly string[];
+}
+
+function buildDomainOutputInstructions(): string {
+	return [
+		"Return ONLY a JSON object (no prose, no markdown fences) shaped exactly like:",
+		"{",
+		'  "domains": [',
+		"    {",
+		'      "id": "snake_case_domain_id",',
+		'      "name": "Human readable domain name",',
+		'      "description": "What part of the business this domain covers, in one or two sentences",',
+		'      "responsibility": "The question a subagent in this domain is responsible for answering",',
+		"    }",
+		"  ]",
+		"}",
+	].join("\n");
+}
+
+/**
+ * The Stage A proposal: propose the whole catalogue, once, over the data.
+ *
+ * The data context goes in for the same reason KPIs are proposed against it — a
+ * partition of a schema nobody has described is a partition of a guess, and the
+ * responsibility statement is what every downstream prompt repeats verbatim.
+ */
+export function domainProposalPrompt(
+	context: string,
+	options: DomainProposalPromptOptions,
+): string {
+	const { count, names } = options;
+	return [
+		"You are designing the domain catalogue for a BI system over the operational data below.",
+		"",
+		"Semantic knowledge map of the available operational data:",
+		context,
+		"",
+		"Hard constraints:",
+		`- Propose EXACTLY ${count} domain(s). This number is a requirement, not a target:`,
+		"  a catalogue with fewer leaves a subagent with no metrics and cannot be used, and the",
+		"  domain-to-subagent mapping is fixed, so a missing domain is a missing subagent.",
+		"- id must be snake_case: lower case letters, digits and underscores, starting with a letter.",
+		"- The domains must partition the operational data: together they must cover it, and they",
+		"  must not overlap. Two domains answering the same question is a defect.",
+		...(names === undefined || names.length === 0
+			? ["- You choose the ids, and every one must be a real area of this data rather than a"]
+			: [
+					`- Use EXACTLY these ids, in this order, and invent no others: ${names.join(", ")}.`,
+					"- For each one, write the name, description and responsibility yourself.",
+				]),
+		"",
+		buildDomainOutputInstructions(),
+	].join("\n");
+}
+
+/**
+ * The Stage A retry, and what it carries.
+ *
+ * The same channel as `retryPrompt` and for the same reason: it re-asks with the
+ * reason each entry was rejected, which is a general feedback loop. Its inputs
+ * merely happen to be schema and count failures today rather than SQL ones — the
+ * ladder is not a SQL mechanism, and treating it as one is what would suggest a
+ * catalogue needs no retries at all.
+ *
+ * The whole catalogue is re-asked rather than only the failures, because the count
+ * is a property of the catalogue: returning a corrected subset of a short answer is
+ * still short, and a partial catalogue is exactly what cannot be used.
+ */
+export function domainRetryPrompt(
+	rejected: readonly { id: string; reason: string }[],
+	grounding: string,
+	count: number,
+): string {
+	return [
+		`The catalogue was rejected. Propose a corrected set of EXACTLY ${count} domain(s).`,
+		"",
+		"What was wrong:",
+		...rejected.map((item) => `- ${item.id === "" ? "(unnamed)" : item.id}: ${item.reason}`),
+		"",
+		"Return the FULL corrected set, including the entries that were accepted — a short",
+		"answer is itself a failure, so a corrected subset is still wrong.",
+		"",
+		grounding,
+		"",
+		buildDomainOutputInstructions(),
+	].join("\n");
+}
+
+/**
+ * The Stage A response, extracted the same defensive way as `parseCandidates`:
+ * fences stripped, and an object with no `domains` array reported as unusable
+ * rather than read as an empty catalogue — an empty answer to "propose the whole
+ * catalogue" is not a proposal of nothing, it is a failure to answer.
+ */
+export function parseDomainCandidates(raw: string): { candidates: unknown[]; malformed: boolean } {
+	const trimmed = raw
+		.trim()
+		.replace(/^```(?:json)?\s*/i, "")
+		.replace(/\s*```$/, "")
+		.trim();
+	const start = trimmed.indexOf("{");
+	const end = trimmed.lastIndexOf("}");
+	if (start === -1 || end === -1) {
+		return { candidates: [], malformed: true };
+	}
+	try {
+		const parsed = JSON.parse(trimmed.slice(start, end + 1)) as { domains?: unknown };
+		return {
+			candidates: Array.isArray(parsed.domains) ? parsed.domains : [],
+			malformed: !Array.isArray(parsed.domains),
+		};
+	} catch {
+		return { candidates: [], malformed: true };
+	}
+}

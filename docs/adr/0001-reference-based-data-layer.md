@@ -47,7 +47,9 @@ The reference-based package was built and documented first (`packages/data-integ
 
 - Indirection cost: callers must resolve references to inspect data.
 - Two storage engines (DuckDB file + Chroma service) to initialize and health-check; Chroma must be running for anything that initializes the service.
-- `DUCKDB_PATH` is cwd-relative, so scripts must run from a consistent directory.
+- `DUCKDB_PATH` is cwd-relative, so scripts must run from a consistent directory. *Mitigated by
+  ADR-0005: `resolvePaths()` resolves the path explicitly and it is passed into `DataIntegration` as
+  `structured.databasePath`, so it no longer depends on the cwd the process happened to start in.*
 
 ## Related
 

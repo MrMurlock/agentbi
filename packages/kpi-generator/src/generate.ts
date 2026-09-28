@@ -9,7 +9,10 @@
  * keep honest:
  *
  * 1. **Two budgets, visibly separate.** `maxCalls` is the global LLM budget for
- *    the whole run. `maxRetries` is a per-candidate cap on how many times one
+ *    the whole run, held by the injected `CallBudget` and **shared with every
+ *    other stage of that run** — Stage A proposes the domain catalogue this
+ *    function consumes, and the two spend one ceiling between them rather than
+ *    one each. `maxRetries` is a per-candidate cap on how many times one
  *    proposal may be re-proposed, counted per id for the whole run. A candidate
  *    that exhausts its own retries is dropped as *complex* and logged as such; a
  *    run that exhausts the global budget stops and says so. The old generator
@@ -47,6 +50,8 @@ import {
 import type { ConfigLoader } from "config";
 import type { DataIntegration } from "data-integration";
 import { buildDataContext, buildRetryContext, scopeQuery, type DataContext, type QueryScope } from "./context";
+import type { CallBudget } from "./budget";
+import { createCallBudget } from "./budget";
 import type { LLMClient } from "./llm";
 import { verificationParameters } from "./parameters";
 import { parseCandidates, proposalPrompt, retryPrompt, VOCABULARY } from "./prompt";
@@ -122,8 +127,24 @@ export interface GenerateKPIsOptions {
 	 * Retries per candidate, *after* the first attempt. Default 2, so 3 attempts.
 	 */
 	maxRetries?: number;
-	/** Global LLM budget for the whole run. Default 30. Distinct from `maxRetries`. */
+	/**
+	 * The cap used to build this run's budget, when no `budget` is injected.
+	 * Default 30. Distinct from `maxRetries`.
+	 *
+	 * **Ignored when `budget` is supplied**, because the budget's own `max` is then
+	 * the ceiling — and the point of injecting one is that a ceiling shared with
+	 * another stage cannot be stated twice. This stays so a caller running this
+	 * stage alone still needs only one option.
+	 */
 	maxCalls?: number;
+	/**
+	 * The run's call budget, shared with every other stage of the same run.
+	 *
+	 * Injected rather than built here because this function cannot see another
+	 * stage's spending: `maxCalls` as a number cannot express "thirty between
+	 * both of us". `boot` constructs one and passes it to Stage A and Stage B.
+	 */
+	budget?: CallBudget;
 	maxKPIsPerDomain?: number;
 	/** Distinct-value ceiling per column. Default 25. */
 	valuesLimit?: number;
@@ -356,7 +377,11 @@ function abandon(feedback: readonly OutstandingFailure[], deps: DomainDeps, note
  */
 export async function generateKPIs(options: GenerateKPIsOptions): Promise<GenerateKPIsResult> {
 	const maxRetries = options.maxRetries ?? DEFAULTS.maxRetries;
-	const maxCalls = options.maxCalls ?? DEFAULTS.maxCalls;
+	// The budget is **injected when the caller has one**, and built here otherwise so
+	// this stage is still runnable alone. `maxCalls` only sets the cap in the second
+	// case: an injected budget's own `max` is the ceiling, and a second number beside
+	// it could only ever disagree.
+	const budget: CallBudget = options.budget ?? createCallBudget(options.maxCalls ?? DEFAULTS.maxCalls);
 	const maxKPIsPerDomain = options.maxKPIsPerDomain ?? DEFAULTS.maxKPIsPerDomain;
 	const valuesLimit = options.valuesLimit ?? DEFAULTS.valuesLimit;
 	const maxValueChars = options.maxValueChars ?? DEFAULTS.maxValueChars;
@@ -395,8 +420,12 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 	/** Per-id "already in `skipped`" marks, for the whole run. */
 	const reported = new Set<string>();
 	const silentDomains: string[] = [];
-	let llmCalls = 0;
-	let llmAttempts = 0;
+	/**
+	 * Whether **this run** truncated. Distinct from `budget.exhausted`, which is the
+	 * derived "no room left" and which a handed-back transport call can clear: a run
+	 * that truncated stays truncated for the rest of its life, because the domains it
+	 * kept out are already reported and will not be revisited.
+	 */
 	let budgetExhausted = false;
 
 	// The budget as a *stated precondition*, not a derived value. `domains ×
@@ -411,9 +440,9 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 	// prompt when the cause was the budget. That is the misattribution this warns
 	// about, so it is stated before any call is made.
 	const callCeiling = domains.length * (maxRetries + 1);
-	if (maxCalls < callCeiling) {
+	if (budget.max < callCeiling) {
 		console.warn(
-			`KPI generation: the LLM call budget (${maxCalls}) is below this run's worst case ` +
+			`KPI generation: the LLM call budget (${budget.max}) is below this run's worst case ` +
 				`(${domains.length} domain(s) x ${maxRetries + 1} rounds = ${callCeiling} calls), ` +
 				"so generation will stop early and the domains it never reached will be reported as skipped",
 		);
@@ -422,7 +451,7 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 	// Indexed rather than `for…of` so a truncation can name every domain it kept
 	// out, not only the first.
 	for (const [index, domain] of domains.entries()) {
-		if (budgetExhausted || llmCalls >= maxCalls) {
+		if (budgetExhausted || !budget.hasBudget()) {
 			// One entry per domain the truncation kept out, each naming itself: a
 			// single "budget exhausted" line with no domain cannot tell a caller
 			// which domains completed. The domain that ran the budget out reports its
@@ -453,14 +482,13 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 			data: options.data,
 			accepted,
 			skipped,
-			reserveCall: () => {
-				llmCalls += 1;
-				llmAttempts += 1;
-			},
-			releaseCall: () => {
-				llmCalls -= 1;
-			},
-			hasBudget: () => llmCalls < maxCalls,
+			// The ladder's three budget hooks are now the shared budget's own three
+			// operations, unchanged in behaviour. That is the whole of the difference
+			// between this and the version that kept the counters here: a second stage
+			// can now spend the same ceiling, and it does so by calling these.
+			reserveCall: () => budget.reserve(),
+			releaseCall: () => budget.release(),
+			hasBudget: () => budget.hasBudget(),
 		});
 		if (outcome === "budget") {
 			budgetExhausted = true;
@@ -483,8 +511,11 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 		ran: true,
 		written: writeResult.written,
 		skipped,
-		llmCalls,
-		llmAttempts,
+		// Read off the budget rather than off locals, so a run that shared its ceiling
+		// with another stage reports only **its own** share. The two counts together
+		// are the run's cost; neither is the whole of it when a budget was shared.
+		llmCalls: budget.spent,
+		llmAttempts: budget.attempts,
 		summary: buildSummary({
 			domains: domains.length,
 			accepted: accepted.length,
@@ -493,8 +524,8 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 			budgetExhausted,
 			silentDomains,
 			callCeiling,
-			maxCalls,
-			budgetSpent: llmCalls,
+			maxCalls: budget.max,
+			budgetSpent: budget.spent,
 		}),
 	};
 }

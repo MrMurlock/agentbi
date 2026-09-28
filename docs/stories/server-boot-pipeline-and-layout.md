@@ -144,11 +144,17 @@ becomes output.
 **Stage B reuses `generateKPIs` unchanged in every part that matters** — the ladder, the probe, the
 retry grounding, the `accepted`-only commit, the skip accounting. Once Stage A has written the
 catalogue, `:367` reads a layer that has domains and `:375`/`:389`/`:402-408` work as written. **One
-change is required and it is the budget** (below); nothing else.
+change is required and it is the budget** (below); nothing else. Everywhere else this card said
+"unchanged" about `generateKPIs`, it means **unchanged except that the budget is injected** — the
+only edits are the three budget reads and the `budget` option, and the last of those is the one that
+makes `maxCalls` mean the ceiling of a *shared* budget rather than of this function alone.
 
-**Stage A runs the same ladder.** `runDomain`'s doc is *"propose, then re-propose the failures with
-their reasons"*, and `:559` feeds `retryPrompt(feedback, groundingFor(...), domain)` — a general
-feedback channel, not an SQL mechanism. So Stage A proposes the catalogue, validates each entry
+**Stage A runs the same ladder.** *(An earlier draft justified the opposite with "a domain has no
+SQL, so the ladder has nothing to retry". That was falsified twice: the ladder is a general feedback
+channel — see below — and the deciding argument is an asymmetry rather than a mechanism.)*
+`runDomain`'s doc is *"propose, then re-propose the failures with their reasons"*, and `:559` feeds
+`retryPrompt(feedback, groundingFor(...), domain)` — a general feedback channel, not an SQL
+mechanism. So Stage A proposes the catalogue, validates each entry
 against the schema and the count, turns every rejection into a failure with a reason, and re-prompts
 up to `maxRetries + 1` rounds. Stage B degrades gracefully when one candidate fails; Stage A does not
 degrade at all, and its single failure is made permanent by the log, so it is the stage that needs
@@ -186,8 +192,18 @@ Each Stage A round calls `reserveCall()` before `llm.generate` (`:552-556`), and
 |---:|---:|---|
 | 6 (shipped default) | `3 + 18 = 21` | fine |
 | 9 | `3 + 27 = 30` | **the maximum, with zero headroom** — a fully-burned run truncates, and announces it |
-| 10 | `3 + 30 = 33` | truncates mid-run. Note the *warning* at `:414` is `if (maxCalls < callCeiling)` ⇒ `30 < 30` is **false**, so `count: 10` is **not** warned about — **the first truncation point is 11** (`30 < 33` warns) |
+| 10 | `3 + 30 = 33` | **truncates, silently.** The warning at `:414` is `if (maxCalls < callCeiling)` and `callCeiling` is Stage B's `count × 3` (`:413`), so `30 < 30` is **false** — nothing is logged while the run loses a domain |
+| 11 | `3 + 33 = 36` | truncates **and** warns: `30 < 33` is true, so this is the first count whose shortfall is announced rather than silent |
 | 100 | unsatisfiable in one proposal | would be a mismatch, a hard failure, **and the log written** — permanently empty |
+
+**So there are two thresholds, and they are not the same number.** **10 is the first count that
+truncates**, and it truncates *quietly*, because the warning compares `maxCalls` against Stage B's
+ceiling alone and never sees Stage A's three calls. **11 is the first that truncates loudly.** An
+earlier draft of this card said the opposite on both counts — that `count: 10` did not truncate and
+that "the first truncation point is 11" — which contradicted its own row two lines above. The
+truncation criterion is `budget.spent >= budget.max` on a *shared* budget, not the `callCeiling`
+comparison that only drives the warning. `.max(9)` is therefore right, and the gap it leaves is the
+silent-truncation window at exactly one value.
 
 So: **`count` is validated as `z.number().int().min(1).max(9)`**, and the headroom at 9 is **zero**,
 stated plainly. An operator who wants headroom uses a smaller count; nothing in the design assumes one.
@@ -262,11 +278,23 @@ and `:330` on a partial commit, in both cases from the staged layer — and sinc
 
 ### The surface
 
-`writeDomains` is a **method**, so the value count does not move. Exporting `ConfDefinition` moves the
-type count: `index.ts:4` goes from **"six values and nine types"** to **"six values and ten types"** —
-the current file exports exactly 6 values (`ConfigLoader`, `CONFIG_FORMAT_VERSION`,
-`KPIDefinitionSchema`, `OUTPUT_FORMATS`, `PARAMETER_TYPES`, `VISUALIZATION_TYPES`) and 9 types.
-`README.md:12,19-20` needs the surface sentence and the cold-start description corrected.
+`writeDomains` is a **method**, so the value count does not move at slice 3. Exporting
+`ConfDefinition` moves the type count: `index.ts:4` goes from **"six values and nine types"** to
+**"six values and ten types"** — the file exported exactly 6 values (`ConfigLoader`,
+`CONFIG_FORMAT_VERSION`, `KPIDefinitionSchema`, `OUTPUT_FORMATS`, `PARAMETER_TYPES`,
+`VISUALIZATION_TYPES`) and 9 types, and both counts were verified against the real export lists
+rather than the sentence. `README.md:12,19-20` needs the surface sentence and the cold-start
+description corrected.
+
+**Slice 4 then moves the value count, to seven, and this card did not see it coming.** Stage A has
+to decide whether a proposed entry is a valid domain on *every retry round* — long before anything is
+committed — and the only authority on the domain shape is `DomainDefinitionSchema`, which was
+package-private (*"nobody outside does"*). D1 says entries satisfy `DomainDefinitionSchema`; without
+an export, a generator must either **restate the shape locally** (a second authority on the domain
+contract, which is the one thing `config` exists to prevent) or **skip per-round validation** and
+discover a bad entry only at commit time, as an unhandled throw. So `DomainDefinitionSchema` is
+exported and the count becomes **"seven values and ten types"**. Exported for *validation*; nothing
+outside the package writes a domain file, which stays `writeDomains`' alone.
 
 ## The new `ConfigLoader` verb
 
@@ -388,6 +416,18 @@ throws, and one `new ConfigLoader` in `src/`. All are **assertions in the gate s
 conventions — which is what earns the word, and what `docs/CONTEXT.md:78` will be corrected to say.
 Not enforceable, and not claimed: anything outside the app, since the CLI is a separate process.
 
+**The `publish` call site arrives with `boot`, not with the registry.** Slice 4 lands the module, the
+interface and the second parameter, so it measures **zero** `publish` call sites in `src/`; slice 5
+lands the one. G3 is pending either way — it also requires one `new ConfigLoader`, and there are
+still two (`main.ts:34`, `import-ops-data.ts:63`) until slice 5.
+
+**S1 and S2 have a load-bearing order.** S1 publishes into the real `servicesModule` and nothing can
+un-publish it, so S2 — whose claim is that a test-supplied registry leaves the process-wide one
+untouched — must run first, and can only observe that claim while the real module is still empty.
+Bun runs every file in one process, so this is a real constraint and not a stylistic one. It is the
+strongest available statement that no global reset exists: a reset would have made S1's registry a
+test double, and then the case would assert about an object production does not use.
+
 **Forward-looking:** the services module is the seam a future agent layer will consume, and the only
 module that answers "where does a tool get its data and its config from". **No agent work is in
 scope.**
@@ -418,7 +458,8 @@ scope.**
 3. **`writeDomains`, `conf.yaml`, and the triage.** The `Config.conf` key, its schema and `readConf`,
    the `stage()` copy, the `withoutIds` preservation; the new verb (stage empty → validate the
    catalogue standalone → install it by rename, branching on whether a live `domains/` exists → memo
-   with the null fallback); `index.ts:4` → "six values and ten types"; `README.md:12,19-20`
+   with the null fallback); `index.ts:4` → "six values and ten types" (**superseded by slice 4**,
+   which exports `DomainDefinitionSchema` and makes it *seven* — see *The surface*); `README.md:12,19-20`
    corrected. verification: `pure` — the W, C and E groups.
    **This slice is `packages/config` only, and that is a ruling rather than an omission.** There is no
    app-side `conf.yaml` reader at all: `ConfigLoader` reads configuration, holds it in memory and keeps
@@ -510,6 +551,14 @@ slice cannot undo them by accident:**
   describes the whole of `src/`, and `src/services/` is what slice 5 deletes — a gate suite filed
   inside the code it gates goes with that code, taking G1–G4 to **zero** precisely at the slice that
   is supposed to make them meaningful. This is the only placement under `src/` that satisfies both.
+- **G3's `publish` pattern counts call sites, not declarations.** The registry's interface and its
+  factory each *declare* `publish(services: Services): void`, so a pattern matching `publish(` blindly
+  counted those two and G3 could never reach its asserted value of one — **unreachable, not merely
+  red**, and silently so, since the gate would have read as a pending count rather than a broken
+  pattern. The pattern now rejects the declaration shape (a parameter list closed by `)` and then a
+  `:` for the return type). Measured: it sees `servicesModule.publish({ … })` and `publish(x)` and
+  rejects both declarations. `new ConfigLoader` needed no such treatment — a class is *instantiated*
+  with `new`, so the two spellings cannot collide.
 - **Its tree walk excludes generated directories** (`generated/`, alongside `node_modules/`, `.turbo/`,
   `data/`, `dist/`, `out/`, `coverage/`). The Prisma client is generated *into* `src/`
   (`src/infra/db/prisma/generated/`), so a walk that included it would make G1 a statement about
@@ -567,7 +616,8 @@ slice cannot undo them by accident:**
 - **D6** the ladder is used: a rejected entry is re-prompted with its reason, up to `maxRetries + 1`
 - **D7** a **transport** failure is reported, not re-prompted
 - **D8** Stage A spends the **shared** budget, and `count: 9` is the documented ceiling — worst case
-  `3 + 27 = 30`, **zero headroom**; `count: 6` is `21`
+  `3 + 27 = 30`, **zero headroom**; `count: 6` is `21`. **`count: 10` would truncate silently** and
+  `11` is the first count that even warns, so the bound at 9 is not conservative
 
 **S — the registry**
 
@@ -623,6 +673,16 @@ not exist, whose rejection is pinned on the outer `Failed to load KPI configurat
 triage reads. Per-package, `packages/config` therefore runs **39 → 40** at slice 2 and **40 → 55** at
 slice 3 (W7 + C6 + E2, E3), not the 50 this card's affected-docs predicted.*
 
+**This ledger counts labels, not cases, and the two are not in step.** Most labels are one case;
+**D6 and D8 are not** — D6 ("the ladder is used") covers five cases and D8 ("the shared budget") five
+more, because each is a *mechanism* rather than a behaviour, and a mechanism needs its parts pinned
+separately: that the ladder runs, that it stops at `maxRetries + 1`, that a schema rejection
+reaches the model with its reason, that an unparseable answer is a failure rather than an empty
+catalogue, and — for D8 — one call per round, the `3 + count × 3` arithmetic, an exhausted budget
+naming its own cause, the `count` bound, and the seeded-name check. `apps/server` runs **75 passing
+cases across 8 files** and `packages/kpi-generator` **139 across 6**; the ledger is unmoved by any
+of them, because it never claimed to count cases.
+
 ### The count, stated honestly
 
 The deleted mechanism got **33** cases (20 marker + 13 trigger). The two new surfaces — catalogue
@@ -669,7 +729,7 @@ case-by-case list above is offered as evidence.
 | **Where a tool gets its instances** | `src/services.ts` | `publish({dataLayer, configLoader})` once; `getDataLayer()` / `getConfigLoader()` | nothing | S + B10 |
 | Where things live | resolver | `resolvePaths(env?, base?)` → `{ root, dataFile, schema?, excel? }` | `node:path` | slice 2 |
 | **The layer's global config** | **`ConfigLoader` (`packages/config`)** | `Config.conf`; `readConf`; preserved by `stage()` and `withoutIds` | `js-yaml`, `zod` | C + W3 + E2 |
-| **Stage A — the catalogue** | `generateDomains` (`packages/kpi-generator`) | the ladder over the whole catalogue; a `CallBudget` and an `LLMClient` | data context | D group |
+| **Stage A — the catalogue** | `generateDomains` (`packages/kpi-generator`) | the ladder over the whole catalogue; a `CallBudget` and an `LLMClient`; **no filesystem** (`surface.test.ts` bans it) | data context, `config` | D group |
 | **Stage B — the KPIs** | `generateKPIs` (`packages/kpi-generator`) | **unchanged except that the budget is injected**; its input catalogue now exists | as today | B group |
 | What a run cost | the flag (`generated.log`) | existence only; never parsed | `node:fs` | F group |
 | The destructive step | `boot` | `layer.bak` backup of both dirs, cleared together; **restored by the user** | `node:fs` | B4, B7 |
@@ -687,13 +747,14 @@ case-by-case list above is offered as evidence.
 1. **Manual regeneration needs two deletions** (`rm generated.log` *and* clear `kpis/`), because step 5
    short-circuits before the log is read. A one-deletion path would require consulting the log
    **before** `kpis.length`, reopening the settled "files present, log absent ⇒ skip" case.
-2. **`apps/server/src/services/__tests__/data-integration-factory.test.ts:41` builds
-   `{ duckdb: { databasePath } }` when the real key is `structured`** — `ConfigOverrides` in
-   `packages/data-integration/src/v2/config/schema.ts:34-36` has no `duckdb`. The case asserts its own
-   locally-built literal and never reaches the real schema, so it **passes while asserting a shape the
-   package has never had**, and it would keep passing after the key was renamed. Not fixed here: the
-   suite is deleted by slice 5, and the fix belongs with `DataIntegrationFactory`'s relocation, which
-   is slice 4's. Recorded so a later slice does not read the green as evidence.
+2. **CLOSED at slice 4.** `apps/server/src/services/__tests__/data-integration-factory.test.ts:41`
+   built `{ duckdb: { databasePath } }` when the real key is `structured` — `ConfigOverrides` in
+   `packages/data-integration/src/v2/config/schema.ts:34-36` has no `duckdb`. The case asserted its
+   own locally-built literal and never reached the real schema, so it **passed while asserting a shape
+   the package had never had**, and would have kept passing after the key was renamed. Fixed in the
+   slice that moved `DataIntegrationFactory` to the data-access module: the literal is now typed as
+   the real `ConfigOverrides`, so a rename there reds the case, and it asserts on the value and on
+   the absence of `duckdb` rather than on a local echo.
 3. **`data_example/` and `docs (deprecated)/` are untracked and unignored** — a bare `git add -A`
    sweeps 3.4 MB of xlsx and 1,387 lines of Spanish design docs into a commit, and the boot script's
    default import paths point at a directory a fresh clone does not have. Ignored, committed, or left
