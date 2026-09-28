@@ -455,6 +455,18 @@ Against the current tree: **`generation-marker.test.ts` 20, `import-composition.
   slice 5.**
 - **G4** `resetServicesForTests` does not exist anywhere. **Lands at slice 1.**
 
+**Two properties of the gate suite itself, decided while landing it and recorded here so a later
+slice cannot undo them by accident:**
+
+- **It lives at `apps/server/src/__tests__/gates.test.ts`, not under `src/services/__tests__/`.** It
+  describes the whole of `src/`, and `src/services/` is what slice 5 deletes — a gate suite filed
+  inside the code it gates goes with that code, taking G1–G4 to **zero** precisely at the slice that
+  is supposed to make them meaningful. This is the only placement under `src/` that satisfies both.
+- **Its tree walk excludes generated directories** (`generated/`, alongside `node_modules/`, `.turbo/`,
+  `data/`, `dist/`, `out/`, `coverage/`). The Prisma client is generated *into* `src/`
+  (`src/infra/db/prisma/generated/`), so a walk that included it would make G1 a statement about
+  Prisma's runtime paths rather than about this app's. G1's subject is the app's own code.
+
 **F — the flag** (`generated.log`)
 
 - **F1** the log's **existence** alone decides: present ⇒ skip
@@ -531,9 +543,19 @@ Against the current tree: **`generation-marker.test.ts` 20, `import-composition.
 - **B11** no fingerprint: a source-level assertion that the generation path hashes nothing
 - **B12** the first lines of boot name the absolute resolved root
 
-**46 = 10 re-expressed + 36 new subjects.** The rows are G4 + F5 + W7 + E3 + C5 + D8 + S2 + B12 = 46,
-of which 10 are the re-expressions above. The tree goes **59 → 46** counting the gate suite, or
-**59 → 42** excluding the G group, which is structural rather than behavioral.
+**46 = 10 re-expressed + 36 new subjects.** The rows are the **G group (4: G1–G4)** + F5 + W7 + E3 +
+C5 + D8 + S2 + B12, which sum to **46**, and of those 46 **10** are the re-expressions mapped above.
+*(`G4` in an earlier draft of this line stood for the whole gate group rather than the single case G4,
+so the row list read as 43 and the stated total looked unsupported. Re-derived from the label lists
+above: 4 + 5 + 7 + 3 + 5 + 8 + 2 + 12 = 46; 46 − 10 = 36; 46 − 4 = 42.)* The tree goes **59 → 46**
+counting the gate suite, or **59 → 42** excluding the G group, which is structural rather than
+behavioral.
+
+**The 46 has no row for slice 2's resolver cases, so the total is short of the tree by exactly the
+number of cases `resolvePaths` lands with.** The slice-2 verification asks for "the location/existence
+assertions" and assigns them no label, and this section is the single home of every count — so the
+gap is recorded rather than absorbed: whoever lands slice 2 states the resolver's count here and
+raises the total to match, or states why the resolver's cases are outside this ledger.
 
 ### The count, stated honestly
 

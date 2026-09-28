@@ -14,7 +14,7 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 ## Commands (from repo root; packageManager is `bun@1.3.10`, never npm/pnpm)
 
 - `bun run test` — Turbo `test` task, **4/4** packages: `config`, `data-integration`, `kpi-generator`, `server`. `apps/server` runs `bun test src`, so its suites and its structural gate suite are part of the root run — and with no linter, no formatter and no CI, that run is the only automated tripwire in this repository.
-- `bun --filter=<pkg> run <script>` — the form that works. **Always write `run`**: `bun --filter=config test` (no `run`) invokes Bun's *builtin* test runner at the repo root and sweeps every workspace test file (339 across 26 files), not the package's script.
+- `bun --filter=<pkg> run <script>` — the form that works. **Always write `run`**: `bun --filter=config test` (no `run`) invokes Bun's *builtin* test runner at the repo root and sweeps every workspace test file (386 across 29 files), not the package's script.
 - `bun run db:generate` / `db:push` / `db:pull` — Prisma, filtered to apps/server.
 - `bun run db:ops:import [schema.sql] [ops_db_export.xlsx] [--force]` — operational import, then KPI generation **at most once per data state**. Whether it runs is decided from a `sha256` fingerprint of the database the import just wrote, recorded in `apps/server/data/generation-marker.json`. `--force` regenerates regardless.
 - `bun run infra:start` / `infra:stop` / `infra:down` / `infra:reset` — docker compose: postgres:18, chromadb, ollama (requires NVIDIA GPU), otel-collector, zipkin.
