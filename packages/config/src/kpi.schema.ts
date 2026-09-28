@@ -186,13 +186,18 @@ export interface DomainDefinition {
 }
 
 /**
- * The whole metric layer: every domain file and every KPI file.
+ * The whole metric layer: the root's global config, every domain file and every
+ * KPI file.
  *
  * Two flat arrays, grouped by the caller — an id clash means the same KPI, and
  * the domain catalogue is a fixed partition, neither of which this shape can
- * express as anything but a list.
+ * express as anything but a list. `conf` is one optional value rather than an
+ * array because the root holds at most one of it, and absent is a normal state
+ * rather than a zero-length one.
  */
 export interface Config {
+	/** The root's global config from `conf.yaml`, or `null` when that file is absent */
+	conf: ConfDefinition | null;
 	/** Declared domains, in deterministic file order */
 	domains: DomainDefinition[];
 	/** Declared KPIs, in deterministic file order */
@@ -263,3 +268,29 @@ export const DomainDefinitionSchema = z.object({
 	description: z.string(),
 	responsibility: z.string(),
 });
+
+/**
+ * The root's global configuration, from `conf.yaml` — the seed the generator is
+ * pointed at, not part of the generated layer.
+ *
+ * Exactly two knobs, and that is a boundary rather than an omission. **The LLM
+ * model and the chat language stay in the environment**: `.env` already owns
+ * them, so a key here would be a second source of truth for one setting, and two
+ * sources of truth for a model is a bill paid twice. There is also no format
+ * version, because `CONFIG_FORMAT_VERSION` describes the *layer* and this file is
+ * a seed — a version here would be a second format version.
+ *
+ * `count` is bounded at both ends. The upper bound is not a style choice: one
+ * proposal cannot satisfy a hundred domains, and a catalogue shorter than the
+ * count leaves fixed subagents with no metrics while still reading as success.
+ * The ceiling's cost is stated by the caller, which knows the call budget.
+ *
+ * Package-private: the reader validates the file against it, nobody outside does.
+ */
+export const ConfDefinitionSchema = z.object({
+	domains: z.object({
+		count: z.number().int().min(1).max(9),
+		names: z.array(z.string().min(1)).optional(),
+	}),
+});
+export type ConfDefinition = z.infer<typeof ConfDefinitionSchema>;

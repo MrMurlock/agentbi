@@ -1,15 +1,22 @@
 /**
  * Metric Layer Layout Reader and Writer
  *
- * Owns both verbs of the multi-file metric layer:
+ * Owns the layout of the multi-file metric layer:
  *
+ *   <configPath>/conf.yaml            the root's global seed
  *   <configPath>/domains/<domain-id>.yaml
  *   <configPath>/kpis/<kpi-id>.yaml
  *
  * `get()` reads that layout, validating every file and cross-checking the two
  * directories against each other. `write()` commits KPIs into it, last-wins by
- * id, and only after the complete post-commit layout has been validated on a
- * staged replica of the root.
+ * id. `writeDomains()` commits the whole domain catalogue, replacing it. Both
+ * commits validate first on a staged replica of the root, and both leave the memo
+ * describing what the commit actually left behind.
+ *
+ * `conf.yaml` is configuration, and this class is what reads configuration,
+ * holds it in memory and keeps it on disk in step with that memory — so it is
+ * read here and not by a caller. It is also **optional**: absent means
+ * `conf: null`, never an error and never a file this package invents.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -19,6 +26,8 @@ import * as yaml from "js-yaml";
 import type { z } from "zod";
 import {
 	type Config,
+	type ConfDefinition,
+	ConfDefinitionSchema,
 	type DomainDefinition,
 	DomainDefinitionSchema,
 	type KPIDefinition,
@@ -26,7 +35,11 @@ import {
 } from "./kpi.schema";
 import { SQLValidator } from "./sql-validator";
 
-/** Outcome of one `write` call. `failed` non-empty means the commit was partial. */
+/**
+ * Outcome of one `write` or `writeDomains` call. `failed` non-empty means the
+ * commit was partial — which only `write` can produce, since `writeDomains`
+ * either commits the whole catalogue or throws having written nothing.
+ */
 export type WriteResult = {
 	/** Ids committed, in commit order */
 	written: string[];
@@ -37,6 +50,9 @@ export type WriteResult = {
 /** The extension this package writes, and the one legacy files may still carry. */
 const FILE_EXTENSION = ".yaml";
 const LEGACY_FILE_EXTENSION = ".yml";
+
+/** The root's one global file, read by name. See `readConf` for why. */
+const CONF_FILE = "conf.yaml";
 
 /** Staging directories are siblings of the root, so the commit is a same-filesystem rename. */
 const STAGING_PREFIX = ".kpi-staging-";
@@ -72,9 +88,20 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/** The staged layer, less the ids that must not be in the memo. */
+/**
+ * The staged layer, less the ids that must not be in the memo.
+ *
+ * `conf` is carried across, not rebuilt. All three keys are read from the staged
+ * layer, which is a faithful copy of the root, so a literal here that listed only
+ * two of them would drop the root's global config from the memo on **every**
+ * successful write — silently, and with nothing left on disk to contradict it.
+ */
 function withoutIds(config: Config, excluded: ReadonlySet<string>): Config {
-	return { domains: config.domains, kpis: config.kpis.filter((kpi) => !excluded.has(kpi.id)) };
+	return {
+		conf: config.conf,
+		domains: config.domains,
+		kpis: config.kpis.filter((kpi) => !excluded.has(kpi.id)),
+	};
 }
 
 function formatZodError(error: z.ZodError): string {
@@ -101,6 +128,38 @@ function readYaml(file: string): unknown {
 	} catch (error) {
 		throw new Error(`Failed to parse YAML file '${file}': ${errorMessage(error)}`);
 	}
+}
+
+/**
+ * The root's `conf.yaml`, or `null` when the file is not there.
+ *
+ * Absent is a **normal** state, not an error: a root that has never been
+ * configured is a fresh root, by the same reasoning that already lets a layer
+ * with domains and no KPIs load. This reader writes no default and invents no
+ * file, so `null` means "nothing declared" and the caller supplies its own.
+ *
+ * **The file is read by name, never found by scanning.** `listYamlFiles` walks
+ * one directory, non-recursively, and the root is not one of the two it is ever
+ * pointed at — `domains/` and `kpis/`. A listing here would therefore return
+ * nothing, silently, on every root: `conf` would read as `null` everywhere,
+ * every seed would be ignored, and nothing would fail.
+ */
+function readConfFile(file: string): ConfDefinition | null {
+	if (!existsSync(file)) {
+		return null;
+	}
+	const parsed = ConfDefinitionSchema.safeParse(readYaml(file));
+	if (!parsed.success) {
+		// Named, and rejected at read time. A seed that only failed later — when a
+		// paid generation run asked the model for the wrong number of domains — would
+		// be the most expensive place this file could first be wrong.
+		throw new Error(`Invalid conf file '${file}': ${formatZodError(parsed.error)}`);
+	}
+	return parsed.data;
+}
+
+function readConf(root: string): ConfDefinition | null {
+	return readConfFile(join(root, CONF_FILE));
 }
 
 function readDomains(root: string): DomainDefinition[] {
@@ -154,16 +213,19 @@ function readKpis(root: string): FileEntry<KPIDefinition>[] {
 /**
  * Read and validate one root.
  *
- * A root with no domains *and* no KPIs is a misconfiguration and throws: the
- * metric layer cannot be read, and the caller has to know that. A root with
- * domains and no KPIs is the normal cold start of a machine-only layer, so it
- * loads as an empty KPI list.
+ * A root with no domains *and* no KPIs throws, and **the predicate is
+ * unchanged**: `conf.yaml` is not content, so a root holding only a seed is
+ * still empty and still throws. The package does not decide what that means —
+ * this throw is a fact about the layer, and it is the **caller** that reads it as
+ * the cold-start signal and generates a catalogue. A root with domains and no
+ * KPIs loads as an empty KPI list, which is a layer mid-generation.
  */
 function readConfig(root: string): Config {
 	if (!existsSync(root)) {
 		throw new Error(`Configuration root '${root}' does not exist`);
 	}
 
+	const conf = readConf(root);
 	const domains = readDomains(root);
 	const entries = readKpis(root);
 
@@ -196,7 +258,7 @@ function readConfig(root: string): Config {
 		throw new Error(`SQL validation failed: ${sqlErrors.join("; ")}`);
 	}
 
-	return { domains, kpis: entries.map((entry) => entry.value) };
+	return { conf, domains, kpis: entries.map((entry) => entry.value) };
 }
 
 /**
@@ -204,7 +266,8 @@ function readConfig(root: string): Config {
  *
  * Construct it with the config path the caller owns: there is no default and no
  * lookup, because a package that guesses which layer it is reading is a package
- * that can read the wrong one without saying so.
+ * that can read the wrong one without saying so. The root is the caller's to
+ * create; this class only reads and writes what it finds there.
  *
  * **One instance per process.** `get()` memoizes, so a second instance is a
  * second memo — divergence with no error to notice it by.
@@ -339,6 +402,121 @@ export class ConfigLoader {
 	}
 
 	/**
+	 * Commit the whole domain catalogue, replacing whatever is there.
+	 *
+	 * A **separate verb** rather than a mode of `write`, because the two have
+	 * nothing in common at the commit: `write` merges per id and never deletes, and
+	 * that is right for a KPI — an id that already exists means it was already
+	 * decided — and wrong for a catalogue, which is a whole one caller owns. A
+	 * domain a new proposal omits would survive a merge forever and accumulate
+	 * orphans across regenerations, so this one replaces.
+	 *
+	 * Consequently there is no "proposed but rejected" outcome here and `failed` is
+	 * always empty: a batch carrying an invalid definition **throws**, having
+	 * written nothing, because a partly-committed catalogue is a state the reader
+	 * would happily accept and the operator would not. The result shape mirrors
+	 * `write` so a caller can read both the same way.
+	 *
+	 * The root must exist. Creating it is the caller's step 1 and not this verb's:
+	 * inventing a root here would hide a mis-resolved path behind a fresh empty
+	 * layer, which is the one outcome nothing downstream can distinguish from a
+	 * deliberate cold start.
+	 */
+	async writeDomains(domains: DomainDefinition[]): Promise<WriteResult> {
+		const root = this.configPath;
+		if (!existsSync(root)) {
+			throw new Error(`Cannot write domains: configuration root '${root}' does not exist`);
+		}
+
+		// Validate the whole batch before staging any of it, so a rejection leaves
+		// the root exactly as it was. The memo is then built from the *parsed* data
+		// rather than the caller's objects, so what it reports is what was checked.
+		const committed: DomainDefinition[] = [];
+		for (const domain of domains) {
+			const parsed = DomainDefinitionSchema.safeParse(domain);
+			if (!parsed.success) {
+				throw new Error(
+					`Cannot write domains: '${domain.id}' is not a valid domain definition: ${formatZodError(parsed.error)}`,
+				);
+			}
+			committed.push(parsed.data);
+		}
+
+		const stagingRoot = await mkdtemp(join(dirname(root), STAGING_PREFIX));
+		try {
+			// Staged **empty** and filled from the batch alone. Copying the live
+			// catalogue here and renaming it back would be the merge this verb exists
+			// to avoid; what is validated is exactly what will be committed, with no
+			// dependence on the layer around it.
+			const stagedDir = join(stagingRoot, "domains");
+			await mkdir(stagedDir, { recursive: true });
+			for (const domain of committed) {
+				await writeFile(join(stagedDir, `${domain.id}${FILE_EXTENSION}`), dumpDomain(domain));
+			}
+
+			try {
+				// Standalone, deliberately: `readConfig` would demand a readable whole
+				// layer, and on a cold start there is no layer to demand. This reads
+				// the staged catalogue and nothing else, which is what "validate the
+				// catalogue" means.
+				readDomains(stagingRoot);
+			} catch (error) {
+				throw new Error(
+					`Cannot write domains: the catalogue staged for '${root}' is invalid: ` +
+						errorMessage(error).replaceAll(stagingRoot, root),
+				);
+			}
+
+			await this.commitDomains(stagingRoot, root);
+			this.memo = { conf: this.memo?.conf ?? null, domains: committed, kpis: this.memo?.kpis ?? [] };
+			return { written: committed.map((domain) => domain.id), failed: [] };
+		} finally {
+			// Takes the retired catalogue with it, so the replacement needs no cleanup
+			// step of its own to get wrong.
+			await rm(stagingRoot, { recursive: true, force: true });
+		}
+	}
+
+	/**
+	 * Install the staged catalogue, replacing the live one.
+	 *
+	 * **The cold-start path is a single `rename`**, because the target does not
+	 * exist yet. The replacement path cannot be: `rename(2)` refuses a non-empty
+	 * target directory with `ENOTEMPTY` — it will not atomically swap two populated
+	 * directories — so the live catalogue is moved aside first, the staged one
+	 * renamed into its place, and the retired copy left inside the staging
+	 * directory for the caller's `rm`.
+	 *
+	 * What that costs, stated rather than glossed: between the two renames there is
+	 * an instant where `domains/` does not exist. What it does **not** cost is a
+	 * *partial* catalogue, which is the property that matters — a reader sees the
+	 * old catalogue whole, nothing at all, or the new one whole, and never a mix.
+	 * The window is reachable only on regeneration, never on a first run, and it is
+	 * recoverable by moving the retired directory back, which is why that is done
+	 * automatically if the second rename fails.
+	 */
+	private async commitDomains(stagingRoot: string, root: string): Promise<void> {
+		const staged = join(stagingRoot, "domains");
+		const live = join(root, "domains");
+		if (!existsSync(live)) {
+			await rename(staged, live);
+			return;
+		}
+
+		const retired = join(stagingRoot, "domains-retired");
+		await rename(live, retired);
+		try {
+			await rename(staged, live);
+		} catch (error) {
+			// Put the old catalogue back. Failing here with the root holding no
+			// catalogue at all would be a worse state than the one that was refused,
+			// and this verb promises a replacement rather than a removal.
+			await rename(retired, live).catch(() => undefined);
+			throw error;
+		}
+	}
+
+	/**
 	 * Reproduce the complete post-commit layout in a staging directory: the
 	 * root as it is now, plus the new files. A same-id `.yml` sibling is
 	 * removed here so the staged layout is what the commit will actually leave
@@ -349,6 +527,24 @@ export class ConfigLoader {
 		await mkdir(join(stagingRoot, "kpis"), { recursive: true });
 		if (existsSync(join(root, "kpis"))) {
 			await cp(join(root, "kpis"), join(stagingRoot, "kpis"), { recursive: true });
+		}
+
+		// `conf.yaml` is part of the layout being validated, not a document sitting
+		// beside it. The staged replica is what `readConfig` judges *and* what the
+		// memo is built from, so a replica without this file is not a faithful copy:
+		// the write would still commit, and the memo would then report `conf: null`
+		// for a root whose seed is sitting on disk. The two other edits — the explicit
+		// reader and `withoutIds` — are only correct *because* this copy happens.
+		//
+		// **Conditional**, because the file is optional. Copied unconditionally, `cp`
+		// throws ENOENT on every root that has never had one — which is the normal
+		// cold start, and the first write of every first run — so the unconditional
+		// version would make `write()` unusable on precisely the roots it exists to
+		// populate. A root without the file stages without it, and reads back as
+		// `conf: null`, which is the truth about it.
+		const confFile = join(root, CONF_FILE);
+		if (existsSync(confFile)) {
+			await cp(confFile, join(stagingRoot, CONF_FILE));
 		}
 
 		const kpisDir = join(stagingRoot, "kpis");
@@ -395,4 +591,8 @@ export class ConfigLoader {
 
 function dumpKpi(kpi: KPIDefinition): string {
 	return yaml.dump(kpi, YAML_DUMP_OPTIONS);
+}
+
+function dumpDomain(domain: DomainDefinition): string {
+	return yaml.dump(domain, YAML_DUMP_OPTIONS);
 }

@@ -231,11 +231,21 @@ for a setting `.env` already owns. No format-version key: `CONFIG_FORMAT_VERSION
    explicit** — a `readConfFile(join(root, "conf.yaml"))` — because the scan at `:89-96` is
    directory-and-suffix based and enumerates only `domains/` and `kpis/`, non-recursively, so the root
    is never listed and a directory listing would silently return nothing.
-2. **`stage()` must copy the root file** (`:347-352` copies only `domains/` and `kpis/`). Without it
-   the staged replica at `readConfig(stagingRoot)` (`:306`) lacks `conf.yaml`, and **every `write()`
-   fails before any rename**. Conditional on presence, since the file is optional.
+2. **`stage()` must copy the root file** (`:347-352` copies only those two directories). **What goes
+   wrong without it is not what an earlier draft of this card said.** The staged replica at
+   `readConfig(stagingRoot)` (`:306`) would read as a root with no seed, and because `conf.yaml` is
+   *optional* that is **not an error** — `readConf` returns `null` for an absent file, so the validation
+   passes, the commit renames, and the write **succeeds**. What actually breaks is the memo, which is
+   assigned from the staged layer (`:334`): `conf` would be dropped from it on **every** successful
+   write, silently, with `conf.yaml` still on disk to contradict it. The copy is load-bearing for
+   `write()`'s *memo*, not for its success, and case **C6** is what pins that.
+   Conditional on presence, because the file is optional — and copied **unconditionally** it is wrong
+   the other way: `cp` throws `ENOENT` on any root that has never had the file, which is the normal
+   cold start and the first write of every first run. Both directions are mutations that go red.
 3. **`withoutIds` must preserve the key** (`:76-78` rebuilds a two-key literal, so a third key is
-   silently dropped on every write). It rebuilds `{ conf: config.conf, domains, kpis }`.
+   silently dropped on every write). It rebuilds `{ conf: config.conf, domains, kpis }`. This is the
+   other half of the same silent loss C6 covers, and it fails **independently**: with the `stage()`
+   copy present and this one absent, the replica is faithful and the memo still loses the key.
 
 ### Optional on disk; absent ⇒ `null`
 
@@ -273,11 +283,32 @@ the current file exports exactly 6 values (`ConfigLoader`, `CONFIG_FORMAT_VERSIO
   would be wrong here: a domain the new proposal omits would survive forever, accumulating orphans
   across regenerations. A KPI not re-proposed *should* survive — that is "an existing id means it was
   already decided" — but a catalogue is a **whole that Stage A owns**. So `writeDomains` stages an
-  **empty** `domains/`, validates the staged catalogue standalone, and commits it with **one directory
-  rename** (`:393` already uses `rename`, which moves a directory atomically on POSIX).
+  **empty** `domains/`, validates the staged catalogue standalone (through `readDomains`, *not*
+  `readConfig` — on a cold start there is no whole layer to demand), and commits it by renaming that
+  directory into place.
 
-That last choice means a partially populated `domains/` is unrepresentable, so no completeness check
-is needed and no case has to defend one.
+**The commit is one `rename` only where no target exists, and an earlier draft of this card was wrong
+that it is always one.** `rename(2)` **cannot replace a non-empty directory**: it fails `ENOTEMPTY`, and
+it will not atomically swap two populated directories. Verified rather than assumed — a rename onto an
+absent target changes the directory's inode, and the same rename onto a populated `domains/` returns
+`ENOTEMPTY`. So the commit branches:
+
+- **No live `domains/`** — cold start, which is every first run and the only path Stage A takes: one
+  `rename`, the target does not exist, and the install is atomic.
+- **A live `domains/`** — regeneration: the live directory is renamed aside, the staged one renamed
+  into its place, and the retired copy left inside the staging directory for the caller's `rm`.
+
+**What the second path costs, stated rather than glossed:** between the two renames there is an instant
+where `domains/` does not exist. What it does **not** cost is a *partial* catalogue, which is the
+property this section was after. A reader sees the old catalogue whole, nothing at all, or the new one
+whole, and never a mix. The window is reachable only on regeneration and never on a first run, and it
+is recoverable by moving the retired directory back — which the implementation does automatically if
+the second rename fails, because a verb that promised a replacement must not deliver a removal.
+
+That choice means a partially populated `domains/` is unrepresentable, so no completeness check is
+needed and no case has to defend one. **W6 asserts the invariant rather than the mechanism** — a
+wholesale replacement, witnessed by the inode changing — because the mechanism is the part that could
+not be as stated.
 
 ### The null memo, and why the fallback is sound
 
@@ -384,11 +415,22 @@ scope.**
    verification: `pure` — the location/existence assertions and the new `packages/config` case. **No
    `import.meta` grep here:** the gates are cases in the G group, and `G1` is slice 5's.
 
-3. **`writeDomains`, `conf.yaml`, and the triage.** The `Config.conf` key, its schema and
-   `readConf`, the `stage()` copy, the `withoutIds` preservation; the new verb (stage empty → one
-   directory rename → memo with the null fallback); the app's root creation and the both-empty /
-   fail-fast triage. `index.ts:4` → "six values and ten types"; `README.md:12,19-20` corrected.
-   verification: `pure` — the W, C and E groups.
+3. **`writeDomains`, `conf.yaml`, and the triage.** The `Config.conf` key, its schema and `readConf`,
+   the `stage()` copy, the `withoutIds` preservation; the new verb (stage empty → validate the
+   catalogue standalone → install it by rename, branching on whether a live `domains/` exists → memo
+   with the null fallback); `index.ts:4` → "six values and ten types"; `README.md:12,19-20`
+   corrected. verification: `pure` — the W, C and E groups.
+   **This slice is `packages/config` only, and that is a ruling rather than an omission.** There is no
+   app-side `conf.yaml` reader at all: `ConfigLoader` reads configuration, holds it in memory and keeps
+   it on disk in step with that memory, so the seed is read where every other file is. And **a root
+   that does not exist is created, not refused** — the whole policy, with no window analysis and no
+   expected-id check; the one log line naming the absolute resolved root is observability, not a guard.
+   Both are the app's to act on, and the app acts at **boot step 1**, which is where this card already
+   places it. `boot.ts` is slice 5's file, so root creation has no slice-3 home, and putting it in
+   `resolvePaths()` instead would contradict the no-I/O contract that module's own case pins. Likewise
+   the both-empty / fail-fast **triage** is a `boot` step: this slice pins that the predicate is
+   *unchanged* (E3) and that a nonexistent root is distinguishable (E1), which is everything the triage
+   needs from the package.
 
 4. **Stage A, the shared budget, and the services module.** `generateDomains` with the ladder, its
    schema and count validation, the transport path, and the `CallBudget` object; `generateKPIs` reads
@@ -408,8 +450,14 @@ scope.**
    `clearTestData` / `hasTestData` / `importCSV` / `createTestTable` (0 callers each).
    `getImportedTables` survives: live at `import-ops-data.ts:69`.
    verification: `integration` — real `ConfigLoader` on a temp root, real filesystem, fakes for the
-   two external systems, the B group, and **G1 and G3 turn green here** (4 → 0 `import.meta.` sites,
-   2 → 1 `new ConfigLoader`).
+   two external systems, the B group, and **G1 and G3 turn green here**. The `import.meta.` count goes
+   **4 → 2 at slice 2 → 0 here**, and the 2 is where an earlier draft of this card was wrong: it
+   predicted 4 → 1. Slice 2 removed two of the four (`config-path.ts` went with the resolver, and
+   `import-ops-data.ts` now takes its paths from it), and the two that remain are
+   **`main.ts:103` `import.meta.main`**, deleted by this slice, and
+   **`generation-marker.ts:111` `import.meta.url`**, which dies with that module here too. It is
+   `defaultDataFile()`, one of the marker module's 13 exports, and it was left alone at slice 2
+   precisely because `generation-marker.ts` is not on that slice's line list.
 
 ## Protection of the measured behavior
 
@@ -489,17 +537,25 @@ slice cannot undo them by accident:**
 **E — the empty-root triage** (`packages/config`)
 
 - **E1** a nonexistent root throws the *distinguishable* "Configuration root does not exist"
-- **E2** an existing root holding only `conf.yaml` loads — the root file is invisible to the scan,
-  so the reader is explicit
+- **E2** a root holding `conf.yaml` **and a domain**, with no KPIs, loads and reports the seed — the
+  root file is invisible to the scan, so the reader is explicit. *(A root holding **only** `conf.yaml`
+  does **not** load, and cannot: that is E3. This label originally said it did, which contradicts E3's
+  unchanged predicate.)*
 - **E3** the both-empty predicate is **unchanged**; the *app*, not the package, reads it as cold start
 
 **C — `conf.yaml`**
 
-- **C1** the minimum shape `{domains: {count}}` validates and the seed reaches Stage A
-- **C2** `names` absent validates
-- **C3** a malformed `conf.yaml` fails **naming the file**, before any LLM call
-- **C4** an absent `conf.yaml` ⇒ `Config.conf` is `null` and `get()` still succeeds
-- **C5** `count` is bounded: 0, negative, non-integer and 10 are all rejected
+- **C1** the minimum shape `{domains: {count}}` validates and comes back **as written** — the "reaches
+  Stage A" half is slice 4's, since Stage A does not exist until then, so the label is **split** rather
+  than dropped and both halves are named
+- **C2** `names` is genuinely optional, and is read back verbatim when it is there
+- **C3** a malformed `conf.yaml` fails **naming the file**, at read time — so before any LLM call
+- **C4** an absent `conf.yaml` ⇒ `Config.conf` is `null`, `get()` still succeeds, and the package
+  writes no file to stand in for it
+- **C5** `count` is bounded: 0, negative, non-integer and 10 are all rejected, and 1 and 9 accepted
+- **C6** **the seed survives a `write()`** — `stage()` copies the root file into the staged replica, so
+  the memo rebuilt from it keeps `conf`. This is what makes the `stage()` copy and the `withoutIds`
+  preservation load-bearing, and it is the case the card's own list was missing
 
 **D — Stage A** (`packages/kpi-generator`)
 
@@ -551,17 +607,21 @@ above: 4 + 5 + 7 + 3 + 5 + 8 + 2 + 12 = 46; 46 − 10 = 36; 46 − 4 = 42.)* The
 counting the gate suite, or **59 → 42** excluding the G group, which is structural rather than
 behavioral.
 
-**Slice 2 added a group this section had no row for, so the total moves: the resolver's cases are
-**R9**, and the ledger is now `G(4) + R9 + F5 + W7 + E3 + C5 + D8 + S2 + B12 = 55`, of which **10**
-are the re-expressions — so 45 new subjects, and **55 − 4 = 51** excluding the G group.** *R9 is the
+**Two slices added rows this section did not have, so the total has moved twice: the resolver's cases
+are **R9** and slice 3 added **C6**. The ledger is now `G(4) + R9 + F5 + W7 + E3 + C6 + D8 + S2 +
+B12 = 56`, of which **10** are the re-expressions — so 46 new subjects, and **56 − 4 = 52** excluding
+the G group.** *R9 is the
 nine `resolvePaths` location/existence cases in `apps/server/src/__tests__/resolve-paths.test.ts`,
 which slice 2's verification asked for as "the location/existence assertions" without labelling them:
 the two documented defaults, the two overrides and their independence, the import inputs being
 absent by design and verbatim when set, a blank value reading as unset, the `base` and `env`
-defaults, and resolving touching no filesystem. The +1 in `packages/config` that slice 2 also
-lands is **E1** — the I/O-free constructor over a root that does not exist, whose rejection is
-pinned on the outer `Failed to load KPI configuration` wrapper the app's triage reads — and it moves
-that package's total 39 → 40.*
+defaults, and resolving touching no filesystem. **C6** was not in the card's list at all: it is the
+case that makes the `stage()` root-file copy and the `withoutIds` preservation load-bearing, and
+without it neither edit is witnessed — the suite stayed green with both of them removed. The +1 in
+`packages/config` that slice 2 also lands is **E1** — the I/O-free constructor over a root that does
+not exist, whose rejection is pinned on the outer `Failed to load KPI configuration` wrapper the app's
+triage reads. Per-package, `packages/config` therefore runs **39 → 40** at slice 2 and **40 → 55** at
+slice 3 (W7 + C6 + E2, E3), not the 50 this card's affected-docs predicted.*
 
 ### The count, stated honestly
 
@@ -627,7 +687,14 @@ case-by-case list above is offered as evidence.
 1. **Manual regeneration needs two deletions** (`rm generated.log` *and* clear `kpis/`), because step 5
    short-circuits before the log is read. A one-deletion path would require consulting the log
    **before** `kpis.length`, reopening the settled "files present, log absent ⇒ skip" case.
-2. **`data_example/` and `docs (deprecated)/` are untracked and unignored** — a bare `git add -A`
+2. **`apps/server/src/services/__tests__/data-integration-factory.test.ts:41` builds
+   `{ duckdb: { databasePath } }` when the real key is `structured`** — `ConfigOverrides` in
+   `packages/data-integration/src/v2/config/schema.ts:34-36` has no `duckdb`. The case asserts its own
+   locally-built literal and never reaches the real schema, so it **passes while asserting a shape the
+   package has never had**, and it would keep passing after the key was renamed. Not fixed here: the
+   suite is deleted by slice 5, and the fix belongs with `DataIntegrationFactory`'s relocation, which
+   is slice 4's. Recorded so a later slice does not read the green as evidence.
+3. **`data_example/` and `docs (deprecated)/` are untracked and unignored** — a bare `git add -A`
    sweeps 3.4 MB of xlsx and 1,387 lines of Spanish design docs into a commit, and the boot script's
    default import paths point at a directory a fresh clone does not have. Ignored, committed, or left
    alone.

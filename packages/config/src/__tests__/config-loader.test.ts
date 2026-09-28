@@ -11,6 +11,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import {
 	chmodSync,
 	cpSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -18,16 +19,20 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
-import { ConfigLoader, type KPIDefinition, KPIDefinitionSchema } from "..";
+import { ConfigLoader, type DomainDefinition, type KPIDefinition, KPIDefinitionSchema } from "..";
 
 const FIXTURES = join(import.meta.dir, "fixtures");
 const KPI_FIXTURES = ["order_count", "revenue_by_month", "sales_by_channel"];
 const DOMAIN_FIXTURES = ["comercial"];
+
+/** The root's one global file, named here so a case never spells a path to it by hand. */
+const CONF_YAML = "conf.yaml";
 
 /** The id rule, restated independently of the schema so the fixtures are checked against it directly. */
 const SLUG = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
@@ -58,6 +63,18 @@ function stageDomainsOnlyRoot(): string {
 	const root = stageEmptyRoot();
 	cpSync(join(FIXTURES, "domains"), join(root, "domains"), { recursive: true });
 	return root;
+}
+
+/** A root carrying the committed seed beside one committed domain, and no KPIs. */
+function stageConfRoot(): string {
+	const root = stageDomainsOnlyRoot();
+	copyFileSync(join(FIXTURES, CONF_YAML), join(root, CONF_YAML));
+	return root;
+}
+
+/** The same root with a different seed, for the cases about what the file may not say. */
+function writeConf(root: string, body: string): void {
+	writeFileSync(join(root, CONF_YAML), body);
 }
 
 /** Staging directories a write left beside this root, which is where it creates them. */
@@ -94,10 +111,24 @@ function kpi(id: string, overrides: Partial<KPIDefinition> = {}): KPIDefinition 
 	};
 }
 
+/** A valid domain definition, so the W cases vary one field rather than a whole object. */
+function domain(id: string, overrides: Partial<DomainDefinition> = {}): DomainDefinition {
+	return {
+		name: `Domain ${id}`,
+		description: "A domain committed by a test",
+		responsibility: `What ${id} is responsible for`,
+		...overrides,
+		id,
+	};
+}
+
 describe("the committed fixtures", () => {
-	it("are exactly the domain and KPI files the suite claims", () => {
+	it("are exactly the domain, KPI and conf files the suite claims", () => {
 		expect(readdirSync(join(FIXTURES, "domains")).sort()).toEqual(DOMAIN_FIXTURES.map((id) => `${id}.yaml`));
 		expect(readdirSync(join(FIXTURES, "kpis")).sort()).toEqual(KPI_FIXTURES.map((id) => `${id}.yaml`));
+		// The seed sits at the root, which is the one place the suite's own scan would
+		// never look — so it is asserted as a root file rather than discovered.
+		expect(existsSync(join(FIXTURES, CONF_YAML))).toBe(true);
 	});
 
 	it("declare ids that are readable slugs", () => {
@@ -578,5 +609,271 @@ describe("ConfigLoader.write", () => {
 		const root = stageFixtureRoot();
 		await new ConfigLoader(root).write([kpi("new_kpi")]);
 		expect(stagingSiblings(root)).toEqual([]);
+	});
+});
+
+describe("ConfigLoader.writeDomains", () => {
+	it("W1: writes the catalogue, and a fresh loader reads back exactly what landed", async () => {
+		const root = stageEmptyRoot();
+		const loader = new ConfigLoader(root);
+
+		// `failed` is present and empty rather than absent: the shape mirrors `write`
+		// so a caller reads both the same way, and an always-empty list is a statement
+		// about this verb rather than an omission.
+		expect(await loader.writeDomains([domain("comercial"), domain("soporte")])).toEqual({
+			written: ["comercial", "soporte"],
+			failed: [],
+		});
+
+		expect((await loader.get()).domains.map((entry) => entry.id)).toEqual(["comercial", "soporte"]);
+		// A second loader, so what is asserted is the committed layout and not a cache
+		// this one happens to be holding.
+		expect((await new ConfigLoader(root).get()).domains.map((entry) => entry.id)).toEqual([
+			"comercial",
+			"soporte",
+		]);
+		expect(readdirSync(join(root, "domains")).sort()).toEqual(["comercial.yaml", "soporte.yaml"]);
+	});
+
+	it("W2: rejects an invalid definition and writes nothing — not even the valid sibling", async () => {
+		const root = stageEmptyRoot();
+		await new ConfigLoader(root).writeDomains([domain("comercial")]);
+		const before = readdirSync(join(root, "domains")).sort();
+
+		await expect(
+			new ConfigLoader(root).writeDomains([domain("soporte"), domain("Not A Slug")]),
+		).rejects.toThrow(/Cannot write domains: 'Not A Slug' is not a valid domain definition/);
+
+		// The whole batch is validated before any of it is staged, so the good domain
+		// in the same call did not land either. This is the difference from `write`,
+		// which commits what it can and reports the rest in `failed`: a catalogue is a
+		// whole, and a half-written one is a state the reader would accept.
+		expect(readdirSync(join(root, "domains")).sort()).toEqual(before);
+		expect((await new ConfigLoader(root).get()).domains.map((entry) => entry.id)).toEqual(["comercial"]);
+	});
+
+	it("W3: the memo picks up the catalogue while conf and kpis survive", async () => {
+		const root = stageConfRoot();
+		await new ConfigLoader(root).write([kpi("order_count")]);
+		const loader = new ConfigLoader(root);
+
+		expect((await loader.get()).conf).toEqual({ domains: { count: 6 } });
+
+		await loader.writeDomains([domain("comercial"), domain("soporte")]);
+
+		const config = await loader.get();
+		expect(config.domains.map((entry) => entry.id)).toEqual(["comercial", "soporte"]);
+		// Both neighbours of the key this verb writes. `conf` is carried from the memo
+		// it already held; `kpis` likewise, so a catalogue commit does not read as a
+		// layer rewrite to anything holding the memo.
+		expect(config.conf).toEqual({ domains: { count: 6 } });
+		expect(config.kpis.map((entry) => entry.id)).toEqual(["order_count"]);
+		// And on disk, not only in memory: the seed file was never touched.
+		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual({ domains: { count: 6 } });
+	});
+
+	it("W4: the null memo — a cold-start write seeds conf: null and kpis: []", async () => {
+		const root = stageEmptyRoot();
+		const loader = new ConfigLoader(root);
+
+		// The both-empty read throws, so the memo is still null. That makes this the
+		// first verb ever called on this loader, and it is the path every first run
+		// takes — which is why the `?? null` and `?? []` fallbacks below are load-bearing
+		// rather than defensive.
+		await expect(loader.get()).rejects.toThrow(/No KPI configuration found/);
+
+		await loader.writeDomains([domain("comercial"), domain("soporte")]);
+
+		const config = await loader.get();
+		expect(config.conf).toBeNull();
+		expect(config.kpis).toEqual([]);
+		expect(config.domains.map((entry) => entry.id)).toEqual(["comercial", "soporte"]);
+
+		// A root that does not exist is the caller's to create, not this verb's:
+		// inventing one here would hide a mis-resolved path behind a fresh empty layer,
+		// which is indistinguishable from a deliberate cold start.
+		const absent = join(root, "..", "no-such-root");
+		await expect(new ConfigLoader(absent).writeDomains([domain("x")])).rejects.toThrow(
+			/Cannot write domains: configuration root .* does not exist/,
+		);
+		expect(existsSync(absent)).toBe(false);
+	});
+
+	it("W5: replaces the catalogue — a domain the new proposal omits does not survive", async () => {
+		const root = stageEmptyRoot();
+		await new ConfigLoader(root).writeDomains([domain("comercial"), domain("soporte"), domain("retail")]);
+
+		await new ConfigLoader(root).writeDomains([domain("comercial"), domain("logistica")]);
+
+		// The merge `write` performs per id would have left `soporte` and `retail`
+		// behind, accumulating orphans across regenerations — a catalogue is a whole.
+		expect(readdirSync(join(root, "domains")).sort()).toEqual(["comercial.yaml", "logistica.yaml"]);
+		expect((await new ConfigLoader(root).get()).domains.map((entry) => entry.id)).toEqual([
+			"comercial",
+			"logistica",
+		]);
+	});
+
+	it("W6: the catalogue is replaced wholesale, so a partial one is unrepresentable", async () => {
+		const root = stageEmptyRoot();
+		const loader = new ConfigLoader(root);
+		await loader.writeDomains([domain("comercial")]);
+
+		// The witness that the directory was *replaced* rather than merged into: the
+		// commit renames the staged directory in, so the inode the path resolves to
+		// changes. A merge would leave the original directory in place and the inode
+		// would be the same one.
+		const before = statSync(join(root, "domains")).ino;
+		await loader.writeDomains([domain("comercial"), domain("soporte")]);
+		expect(statSync(join(root, "domains")).ino).not.toBe(before);
+
+		// What that buys, stated as the invariant: a reader sees the old catalogue
+		// whole, nothing, or the new one whole — never a mix. So the file set after a
+		// replacement is exactly the proposal, with nothing carried over.
+		expect(readdirSync(join(root, "domains")).sort()).toEqual(["comercial.yaml", "soporte.yaml"]);
+
+		// The retired copy the replacement path parks inside the staging directory goes
+		// away with it, so nothing is left beside the root to clean up by hand.
+		expect(stagingSiblings(root)).toEqual([]);
+	});
+
+	it("W7: write() still refuses a root with no domains — the precondition is preserved", async () => {
+		const root = stageEmptyRoot();
+
+		// Preserved, and now a bug-catcher rather than a bootstrap path: Stage A runs
+		// first, so a `write` reaching a root with no catalogue means the order is wrong.
+		await expect(new ConfigLoader(root).write([kpi("order_count")])).rejects.toThrow(
+			/declares no domains; the domain catalogue must exist first/,
+		);
+
+		// ...and the refusal is not a new one: once the catalogue exists, `write` works
+		// exactly as before, which is the whole reason this is a separate verb.
+		await new ConfigLoader(root).writeDomains([domain("comercial")]);
+		expect((await new ConfigLoader(root).write([kpi("order_count")])).written).toEqual(["order_count"]);
+	});
+});
+
+describe("conf.yaml", () => {
+	it("C1: the minimum shape {domains: {count}} validates and comes back as written", async () => {
+		const config = await new ConfigLoader(stageConfRoot()).get();
+
+		// Pinned on the value the file carried rather than on a default: a reader that
+		// filled the count in itself would look identical here and would ignore every
+		// seed an operator ever wrote.
+		expect(config.conf).toEqual({ domains: { count: 6 } });
+		// Carrying the seed to the generator that acts on it is the other half of this
+		// label, and belongs to the slice that adds that generator.
+	});
+
+	it("C2: `names` is genuinely optional, and is read back when it is there", async () => {
+		// Absent: the committed fixture omits it, and this asserts the omission is
+		// valid rather than merely tolerated.
+		expect((await new ConfigLoader(stageConfRoot()).get()).conf?.domains.names).toBeUndefined();
+
+		// Present: read verbatim, in order, and not normalised.
+		const root = stageConfRoot();
+		writeConf(root, "domains:\n  count: 3\n  names:\n    - comercial\n    - soporte\n");
+		expect((await new ConfigLoader(root).get()).conf?.domains).toEqual({
+			count: 3,
+			names: ["comercial", "soporte"],
+		});
+	});
+
+	it("C3: a malformed conf.yaml is rejected naming the file, at read time", async () => {
+		const root = stageConfRoot();
+		writeConf(root, "domains:\n  count: not-a-number\n");
+
+		// Named, so an operator is told which of the layer's files is wrong. And thrown
+		// by `get()`, which is the only place it can be thrown: nothing downstream has
+		// run, so a bad seed is caught before it could direct a paid generation run.
+		await expect(new ConfigLoader(root).get()).rejects.toThrow(
+			/Invalid conf file '.*conf\.yaml': domains\.count/,
+		);
+	});
+
+	it("C4: an absent conf.yaml means conf is null, and the layer still loads", async () => {
+		const root = stageDomainsOnlyRoot();
+
+		const config = await new ConfigLoader(root).get();
+		expect(config.conf).toBeNull();
+		// Absent is a normal state, so it costs the read nothing at all — the same
+		// reasoning that lets a layer with domains and no KPIs load.
+		expect(config.domains).toHaveLength(1);
+		expect(config.kpis).toEqual([]);
+		// And the package invents no file to stand in for the one that is missing:
+		// writing a default would make `conf: null` unreachable and put a second
+		// source of truth for the count beside the environment.
+		expect(existsSync(join(root, CONF_YAML))).toBe(false);
+	});
+
+	it("C5: count is bounded at both ends, and the boundary values are accepted", async () => {
+		for (const count of [0, -1, 2.5, 10]) {
+			const root = stageConfRoot();
+			writeConf(root, `domains:\n  count: ${count}\n`);
+			await expect(new ConfigLoader(root).get()).rejects.toThrow(/Invalid conf file/);
+		}
+
+		// The bound is a bound and not an off-by-one: 1 and 9 are inside it, and a
+		// schema that rejected either would refuse a catalogue the design allows.
+		for (const count of [1, 9]) {
+			const root = stageConfRoot();
+			writeConf(root, `domains:\n  count: ${count}\n`);
+			expect((await new ConfigLoader(root).get()).conf?.domains.count).toBe(count);
+		}
+	});
+});
+
+describe("the empty-root triage", () => {
+	it("C6: the seed survives a write() — stage() carries the root file into the replica", async () => {
+		const root = stageConfRoot();
+		const loader = new ConfigLoader(root);
+
+		await loader.write([kpi("order_count")]);
+
+		// The memo after a KPI write is rebuilt from the **staged replica**, not from
+		// the root and not from the previous memo. So a `stage()` that did not copy
+		// `conf.yaml` would produce a replica reading as a root with no seed, `conf`
+		// would come back `null`, and **the write would still succeed** — the seed
+		// would be dropped from the memo silently, with the file still on disk to
+		// contradict it. This is the case that makes that copy load-bearing rather
+		// than tidy.
+		expect((await loader.get()).conf).toEqual({ domains: { count: 6 } });
+		// ...and the seed was never rewritten or moved, only read.
+		expect(existsSync(join(root, CONF_YAML))).toBe(true);
+		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual({ domains: { count: 6 } });
+	});
+
+	it("E2: a root holding conf.yaml and a domain, with no KPIs, loads and reports the seed", async () => {
+		const root = stageConfRoot();
+
+		// The root file is read **by name**, and this is the case that would notice if
+		// it were not. The package's scan walks one directory non-recursively, and the
+		// root is never one of the two it is pointed at — so a reader that searched
+		// would find nothing here, report `null`, and silently ignore every seed
+		// without a single failure anywhere.
+		const config = await new ConfigLoader(root).get();
+		expect(config.conf).toEqual({ domains: { count: 6 } });
+		expect(config.domains.map((entry) => entry.id)).toEqual(["comercial"]);
+		expect(config.kpis).toEqual([]);
+	});
+
+	it("E3: the both-empty predicate is unchanged — conf.yaml alone is still an empty root", async () => {
+		const root = stageEmptyRoot();
+		copyFileSync(join(FIXTURES, CONF_YAML), join(root, CONF_YAML));
+
+		// The predicate counts domains and KPIs, and a seed is neither. Had `conf.yaml`
+		// loosened it, a root that had never been generated would read as a valid empty
+		// layer and nothing would ever ask for a catalogue — so this throw is the
+		// cold-start signal, and reading it that way is the **caller's** decision, not
+		// something this package makes.
+		const failure = await new ConfigLoader(root).get().then(
+			() => null,
+			(reason: unknown) => reason,
+		);
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).toContain("No KPI configuration found");
+		// Not confused by the file being there: it is the both-empty error, and it
+		// never names the seed as the missing thing.
+		expect((failure as Error).message).not.toContain(CONF_YAML);
 	});
 });

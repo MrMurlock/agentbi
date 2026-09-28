@@ -1,0 +1,5 @@
+# The root's global seed: what the generator is pointed at, not part of the layer.
+# The minimum shape is a single number. `names` may seed the identities and is
+# absent here on purpose, so the fixture proves the key is genuinely optional.
+domains:
+  count: 6
