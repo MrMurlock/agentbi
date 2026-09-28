@@ -13,7 +13,7 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 
 ## Commands (from repo root; packageManager is `bun@1.3.10`, never npm/pnpm)
 
-- `bun run test` — Turbo `test` task, **3/3** packages: `config`, `data-integration`, `kpi-generator`. `apps/server` defines **no** `test` script by design, so its suites do not run here.
+- `bun run test` — Turbo `test` task, **4/4** packages: `config`, `data-integration`, `kpi-generator`, `server`. `apps/server` runs `bun test src`, so its suites and its structural gate suite are part of the root run — and with no linter, no formatter and no CI, that run is the only automated tripwire in this repository.
 - `bun --filter=<pkg> run <script>` — the form that works. **Always write `run`**: `bun --filter=config test` (no `run`) invokes Bun's *builtin* test runner at the repo root and sweeps every workspace test file (339 across 26 files), not the package's script.
 - `bun run db:generate` / `db:push` / `db:pull` — Prisma, filtered to apps/server.
 - `bun run db:ops:import [schema.sql] [ops_db_export.xlsx] [--force]` — operational import, then KPI generation **at most once per data state**. Whether it runs is decided from a `sha256` fingerprint of the database the import just wrote, recorded in `apps/server/data/generation-marker.json`. `--force` regenerates regardless.
@@ -24,7 +24,7 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 
 ## Tests
 
-- apps/server has no `test` script. Its **3 surviving suites** all pass without infra, run individually from `apps/server`, e.g. `bun test src/services/__tests__/import-composition.test.ts` (16 tests total). `bun test src/tools/...` no longer exists: `src/tools/` was deleted, which took with it the two suites that hung forever under bare `bun test` and the one that failed. **Bare `bun test` in `apps/server` is now safe.**
+- apps/server has a `test` script — `bun test src`, reached from the root through Turbo or as `bun --filter=server run test`. Its **5 suites** (59 cases) all pass without infra, and an individual suite runs the same way, e.g. `bun test src/services/__tests__/import-composition.test.ts`. Alongside them, `src/__tests__/gates.test.ts` holds the structural gates as **cases, not conventions**: **G2** (no test file transitively imports `src/main.ts`) and **G4** (the global service reset does not exist anywhere) are green, while **G1** (no `import.meta.` outside `__tests__`) and **G3** (one `new ConfigLoader`, one `publish`) are **reported as pending, not red** — the mechanism they forbid is still in the tree, so a failing assertion would be a red suite, and a red suite is indistinguishable from a broken gate. Both print their current count in the test name and go green with the boot pipeline. **Two skips in the root run are expected; three or more is not.** `bun test src/tools/...` no longer exists: `src/tools/` was deleted, which took with it the two suites that hung forever under bare `bun test` and the one that failed. **Bare `bun test` in `apps/server` is now safe.**
 - The metric layer's tests live in the package that owns them: `packages/config/src/__tests__/config-loader.test.ts` (39 tests) against **committed fixtures**, never against the live config root.
 - data-integration: `test` (all), `test:unit` (unit suites, no infra, 161 tests), `test:integration` (`*.integration.test.ts`; no such files exist yet, so it prints a notice and exits 0). Both filtered scripts shell-expand a `find`, because Bun does not expand `**` globs passed as test filters.
 

@@ -8,6 +8,7 @@
 		"db:push": "prisma db push",
 		"db:pull": "prisma db pull",
 		"check-types": "tsc --noEmit",
+		"test": "bun test src",
 		"db:ops:import": "bun run src/scripts/import-ops-data.ts"
 	},
 	"devDependencies": {
