@@ -80,7 +80,6 @@ export type GenerateDomainsOutcome =
 	| "budget";
 
 export interface GenerateDomainsResult {
-	ran: boolean;
 	/** The catalogue that was committed, in the order the caller seeded or asked for. */
 	written: string[];
 	/**
@@ -93,8 +92,13 @@ export interface GenerateDomainsResult {
 	skipped: { id: string; reason: string }[];
 	/** True when the response could not be read as a catalogue at all. */
 	malformed: boolean;
-	/** Calls **this stage** charged. Read the budget for the whole run's cost. */
+	/**
+	 * Calls **this stage charged** — a delta across this call's boundary, because the
+	 * budget is shared and a run total here would be attributed to Stage A's `summary`
+	 * by whatever reads `generated.log`. Read the `CallBudget` for the run's own totals.
+	 */
 	llmCalls: number;
+	/** Calls this stage attempted, including every one that failed in transport. */
 	llmAttempts: number;
 	summary: string;
 }
@@ -268,8 +272,7 @@ export async function generateDomains(options: GenerateDomainsOptions): Promise<
 		// than left to be discovered as a truncated run.
 		const reason = `count must be an integer between 1 and ${MAX_COUNT} (the budget's own bound)`;
 		return {
-			ran: true,
-			written: [],
+				written: [],
 			skipped: [{ id: "", reason }],
 			malformed: false,
 			llmCalls: 0,
@@ -283,8 +286,7 @@ export async function generateDomains(options: GenerateDomainsOptions): Promise<
 		// different one, silently.
 		const reason = `conf.yaml seeds ${names.length} name(s) but count is ${count}; they must match`;
 		return {
-			ran: true,
-			written: [],
+				written: [],
 			skipped: [{ id: "", reason }],
 			malformed: false,
 			llmCalls: 0,
@@ -292,6 +294,13 @@ export async function generateDomains(options: GenerateDomainsOptions): Promise<
 			summary: `Domain catalogue NOT committed: ${reason}`,
 		};
 	}
+
+	// The shared budget is measured as a delta across this stage's boundary, for the
+	// same reason `generateKPIs` does it: the two stages share one ceiling, so a
+	// per-stage field reporting the run total would attribute the other stage's calls
+	// to this one — in the one file an operator is told to read on a permanent failure.
+	const spentBefore = budget.spent;
+	const attemptsBefore = budget.attempts;
 
 	const context = await buildDataContext(options.data, { valuesLimit, maxValueChars });
 
@@ -351,8 +360,7 @@ export async function generateDomains(options: GenerateDomainsOptions): Promise<
 				break;
 			}
 			return {
-				ran: true,
-				written: writeResult.written,
+						written: writeResult.written,
 				skipped: [],
 				malformed: false,
 				llmCalls: budget.spent,
@@ -370,12 +378,11 @@ export async function generateDomains(options: GenerateDomainsOptions): Promise<
 	}
 
 	return {
-		ran: true,
 		written: [],
 		skipped: feedback,
 		malformed,
-		llmCalls: budget.spent,
-		llmAttempts: budget.attempts,
+		llmCalls: budget.spent - spentBefore,
+		llmAttempts: budget.attempts - attemptsBefore,
 		summary: buildSummary({
 			count,
 			committed: 0,

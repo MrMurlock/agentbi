@@ -40,7 +40,7 @@ describe("resolvePaths", () => {
 		// Named separately from the shape above because these two strings are the
 		// contract with the operator: `apps/server/config/kpis` is the layer root
 		// `ConfigLoader` is given, and `apps/server/data/bi.db` is the file
-		// `generation-marker.test.ts` asserts the marker sits beside.
+		// the (now-deleted) marker suite asserted it sat beside.
 		const { root, dataFile } = resolvePaths({}, BASE);
 		expect(root.endsWith("/config/kpis")).toBe(true);
 		expect(dataFile.endsWith("/data/bi.db")).toBe(true);

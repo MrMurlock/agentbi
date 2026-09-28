@@ -87,32 +87,30 @@ export interface SkippedKPI {
 }
 
 export interface GenerateKPIsResult {
-	/**
-	 * Whether this function did any work. `false` is now produced only by a *caller*
-	 * that decided not to call — the server's import composition, when the data's
-	 * fingerprint matches the marker — because this package no longer skips on its
-	 * own. It is retained so a caller can report a skip through the same shape.
-	 */
-	ran: boolean;
 	/** Ids committed, in commit order. */
 	written: string[];
 	skipped: SkippedKPI[];
 	/**
-	 * LLM calls that **completed**, which is what the global budget is denominated
-	 * in: a call that throws is handed its budget back, so a transient 429 does not
+	 * LLM calls **this stage charged**, which is what the budget is denominated in: a
+	 * call that throws is handed its budget back, so a transient 429 does not
 	 * permanently consume one.
 	 *
-	 * This is *not* what the run cost. A 429 or a 401 is a real, billed HTTP
-	 * request that this field does not count — a run that failed every call reports
-	 * `llmCalls: 0` beside six `transport` skips. Read `llmAttempts` for spend, and
-	 * `llmCalls - llmAttempts` is always ≤ 0, the difference being the calls that
+	 * **A per-stage share, measured as a delta across this call's boundary** — not the
+	 * run's total. The budget is shared, so before the change a run reported the same
+	 * number twice and `generated.log` recorded Stage A's calls under Stage B's label,
+	 * in the one file an operator is told to read when a wrong key has made the layer
+	 * permanently empty. For the run's own totals, read the `CallBudget`.
+	 *
+	 * This is *not* what the run cost either. A 429 or a 401 is a real, billed HTTP
+	 * request this field does not count. Read `llmAttempts` for spend, and
+	 * `llmCalls - llmAttempts` is always ≤ 0 here too: the difference is the calls that
 	 * were made and failed.
 	 */
 	llmCalls: number;
 	/**
-	 * LLM calls **attempted**, counted when the budget unit is reserved, so it
-	 * includes every call that failed in transport. This is the number to multiply
-	 * by a per-call cost; `llmCalls` is the number the budget was charged for.
+	 * LLM calls **this stage attempted**, counted when the budget unit is reserved, so
+	 * it includes every call that failed in transport. Multiply this by a per-call
+	 * cost to price the stage; `llmCalls` is what the shared budget was charged for.
 	 */
 	llmAttempts: number;
 	summary: string;
@@ -367,12 +365,11 @@ function abandon(feedback: readonly OutstandingFailure[], deps: DomainDeps, note
  * tokens, ≈10 min, indefinitely); and after any successful run the layer holds KPIs,
  * so that guard would have **blocked** regeneration when new data arrived.
  *
- * **So if you need it to run at most once per data state, you must ask first.** The
- * one caller that does is the server's import composition, which fingerprints the
- * derived database and compares it with a marker — see
- * `apps/server/src/services/generation-marker.ts`. That decision needs a filesystem
- * and an application path, which this package may not have: its own `surface.test.ts`
- * asserts production modules import nothing outside `config`, `data-integration` and
+ * **So if you need it to run at most once, you must ask first.** The one caller that
+ * does is the server's boot path, which reads a one-bit presence flag beside the layer
+ * and consults it before calling. That decision needs a filesystem and an application
+ * path, which this package may not have: its own `surface.test.ts` asserts production
+ * modules import nothing outside `config`, `data-integration` and
  * `@langchain/openai`. A second caller must make the same check, or accept the bill.
  */
 export async function generateKPIs(options: GenerateKPIsOptions): Promise<GenerateKPIsResult> {
@@ -389,6 +386,11 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 	// One read of the layer: the domain catalogue, the existing ids, and the memo
 	// `write()` will replace later. `get()` is memoized, so this is one pass over
 	// the config, not one per domain.
+	// The budget is shared with the other stages, so this stage's own spend is a delta
+	// across the call's boundary. Captured before anything can spend.
+	const spentBefore = budget.spent;
+	const attemptsBefore = budget.attempts;
+
 	const config: Config = await options.configLoader.get();
 	// `configured` is what the layer held on arrival and stays read-only, because
 	// "existing id" is a claim about what was already decided. `decided` also grows
@@ -508,14 +510,13 @@ export async function generateKPIs(options: GenerateKPIsOptions): Promise<Genera
 	}
 
 	return {
-		ran: true,
 		written: writeResult.written,
 		skipped,
 		// Read off the budget rather than off locals, so a run that shared its ceiling
 		// with another stage reports only **its own** share. The two counts together
 		// are the run's cost; neither is the whole of it when a budget was shared.
-		llmCalls: budget.spent,
-		llmAttempts: budget.attempts,
+		llmCalls: budget.spent - spentBefore,
+		llmAttempts: budget.attempts - attemptsBefore,
 		summary: buildSummary({
 			domains: domains.length,
 			accepted: accepted.length,
@@ -815,11 +816,14 @@ function buildSummary(input: SummaryInput): string {
 		// the cause was the budget. So the clause carries the ceiling, the spend and
 		// the size of the shortfall, which is what makes the number attributable.
 		const shortfall = input.callCeiling - input.budgetSpent;
+		// **Run** totals, deliberately: the ceiling is the shared budget's `max` and the
+		// worst case is this stage's own rounds, so putting a per-stage spend into a
+		// run-level sentence would misattribute another stage's calls to this one.
 		parts.push(
-			`stopped early: the LLM call budget (${input.maxCalls}) was exhausted after ` +
-				`${input.budgetSpent} call(s), ${shortfall} short of this run's worst case of ` +
-				`${input.callCeiling} (${input.domains} domain(s) x rounds), so the domains it never ` +
-				"reached are reported as skipped rather than attempted",
+			`stopped early: the run's shared LLM call budget (${input.maxCalls}) was exhausted at ` +
+				`${input.budgetSpent} call(s) charged across every stage of the run, ${shortfall} short of ` +
+				`this stage's worst case of ${input.callCeiling} (${input.domains} domain(s) x rounds), so the ` +
+				"domains it never reached are reported as skipped rather than attempted",
 		);
 	}
 	// A model that answered with an empty `kpis` array is not a failure, so it

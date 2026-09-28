@@ -142,19 +142,30 @@ function stripComments(source: string): string {
 }
 
 /**
- * `file:line` for every line of every production source file matching `pattern`.
+ * One entry per **occurrence**, not per matching line.
  *
- * `codeOnly` drops comments first, and is what the "call site" gates use.
+ * That distinction is the whole difference between a sound gate and a reassuring
+ * one. `const r = ok ? registry.publish(a) : registry.publish(b);` is **two** call
+ * sites on one line; a per-line test reports one, and G3 then passes on a tree that
+ * has two. Counting occurrences is what makes the count a count.
  */
-function sitesOutsideTests(pattern: RegExp, codeOnly = false): string[] {
+function sitesOutsideTests(pattern: RegExp, options: { codeOnly?: boolean; skipLine?: RegExp } = {}): string[] {
 	const sites: string[] = [];
+	// Global, so `matchAll` yields every occurrence rather than stopping at the first.
+	const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
 	for (const file of walk(SRC_ROOT, hasCodeExtension)) {
 		if (isTestFile(file)) continue;
 		const source = readFileSync(file, "utf-8");
-		(codeOnly ? stripComments(source) : source)
+		(options.codeOnly === true ? stripComments(source) : source)
 			.split("\n")
 			.forEach((line, index) => {
-				if (pattern.test(line)) sites.push(`${rel(file)}:${index + 1}`);
+				// A whole-line exclusion, used for **declarations**: a line that is a
+				// method signature is not a call, and a signature never carries two.
+				if (options.skipLine?.test(line) === true) return;
+				const hits = line.match(global)?.length ?? 0;
+				for (let occurrence = 0; occurrence < hits; occurrence += 1) {
+					sites.push(`${rel(file)}:${index + 1}`);
+				}
 			});
 	}
 	return sites;
@@ -245,16 +256,23 @@ const CONFIG_LOADER_SITE = /new\s+ConfigLoader\b/;
 /**
  * A `publish` **call site**, not a declaration of one.
  *
- * The card asks for "one `publish` call site", and the distinction is load-bearing: the
- * registry's interface and its factory each *declare* the method, so a pattern that
- * matched `publish(` blindly would count those two and could never reach the one call
- * `boot` makes — G3 would be unreachable rather than merely red.
+ * The card asks for "one `publish` call site", and both halves of that matter.
  *
- * The lookahead rejects the declaration shape, which is a parameter list closed by `)`
- * and then a `:` for the return type. A call's argument list is closed and then
- * followed by `;`, `,` or `)`.
+ * The **pattern** matches every `publish(`; the **line exclusion** is what tells a
+ * declaration from a call. A declaration here is a method signature — `publish(services:
+ * Services): void` — which *starts the line* and is closed by `)` and then `:`. A call
+ * never does: it is preceded by an expression, and its `)` is followed by `;`, `,`,
+ * `)` or the end of the statement.
+ *
+ * An earlier version discriminated with a lookahead on `)\s*:` **inside the pattern**,
+ * and that was wrong twice. It rejected a call in the first arm of a ternary — whose
+ * `)` is followed by ` : ` — and, combined with counting lines rather than
+ * occurrences, it reported the ternary's two call sites as **one**. The gate stayed
+ * green on a tree that had two.
  */
-const PUBLISH_SITE = /\bpublish\s*\(\s*(?![^)]*\)\s*:)/;
+const PUBLISH_SITE = /\bpublish\s*\(/;
+/** A line that only *declares* `publish` — anchored, so a call is never excluded. */
+const PUBLISH_DECLARATION = /^\s*(?:(?:public|private|protected)\s+)?(?:async\s+)?publish\s*\([^)]*\)\s*:/;
 
 describe("the server's structural gates", () => {
 	/**
@@ -266,9 +284,9 @@ describe("the server's structural gates", () => {
 	 * was written pending and measured rather than red: the resolver took two of
 	 * the four sites (`config-path.ts` went with it, and `import-ops-data.ts` now
 	 * takes its paths from the resolver), leaving `main.ts`'s `import.meta.main`
-	 * guard and `generation-marker.ts`'s `import.meta.url`. Both died with the
-	 * mechanism they served — the guard because `boot` is now called at module top
-	 * level, the marker because the module is deleted.
+	 * guard and the (now-deleted) marker module's `import.meta.url`. Both died with
+	 * the mechanism they served — the guard because `boot` is now called at module top
+	 * level, the marker module because the fingerprint it recorded is gone.
 	 *
 	 * It is no longer skipped, so **a failure here is a real regression**: an
 	 * `import.meta.` in production code is a path that depends on the process's cwd
@@ -315,9 +333,31 @@ describe("the server's structural gates", () => {
 	 */
 	test("G3: one new ConfigLoader and one publish call site", () => {
 		expect({
-			configLoader: sitesOutsideTests(CONFIG_LOADER_SITE, true),
-			publish: sitesOutsideTests(PUBLISH_SITE, true),
+			configLoader: sitesOutsideTests(CONFIG_LOADER_SITE, { codeOnly: true }),
+			publish: sitesOutsideTests(PUBLISH_SITE, {
+				codeOnly: true,
+				skipLine: PUBLISH_DECLARATION,
+			}),
 		}).toEqual({ configLoader: [expect.any(String)], publish: [expect.any(String)] });
+	});
+
+	test("G3's own counter sees every occurrence, not one per line", () => {
+		// The soundness of the gate above, asserted on the gate itself. Without this the
+		// only witness that a ternary's two call sites are counted is a human reading the
+		// pattern, and the previous version of it was wrong in exactly that way.
+		const counted = (line: string, skip?: RegExp) => {
+			const global = /\bpublish\s*\(/g;
+			return (skip?.test(line) === true ? 0 : (line.match(global)?.length ?? 0));
+		};
+
+		// Two call sites, one line, and both are real.
+		expect(counted("const r = ok ? registry.publish(a) : registry.publish(b);")).toBe(2);
+		// A declaration is not a call — and the exclusion is anchored, so it cannot
+		// swallow a call that happens to end in `): `.
+		expect(counted("\t\tpublish(services: Services): void {", PUBLISH_DECLARATION)).toBe(0);
+		expect(counted("\t\tregistry.publish({ dataLayer, configLoader });")).toBe(1);
+		// A nested call is still one call site at the outer level.
+		expect(counted("\t\tpublish(makeInstances(a));\n")).toBe(1);
 	});
 
 	/**

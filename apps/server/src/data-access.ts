@@ -1,10 +1,11 @@
 /**
  * The data layer's lifecycle.
  *
- * `DataIntegrationFactory` lives here rather than in `src/services/` because
- * `openDataLayer()` and `strictEngines: true` need an owner, and the barrel it used
- * to sit behind is not one: a barrel re-exports, and what owns a lifecycle is the
- * thing that decides when the thing is created and with which settings.
+ * `openDataLayer()` and `strictEngines: true` live here rather than in the composition
+ * barrel, because a barrel re-exports and what owns a lifecycle is the thing that
+ * decides when the thing is created and with which settings. The singleton factory
+ * that used to sit here is **deleted**: `boot` is the only constructor of a data layer
+ * now, and a second holder of one was the thing gate **G3** exists to prevent.
  *
  * `strictEngines: true` is the whole reason this module exists. Server mode opens
  * **both** engines eagerly, so a ChromaDB that is not running fails startup rather
@@ -46,66 +47,4 @@ const STRICT_ENGINES = true;
  */
 export async function openDataLayer(config: ConfigOverrides): Promise<DataLayer> {
 	return new DataIntegration({ config, strictEngines: STRICT_ENGINES });
-}
-
-/**
- * The app's single data-layer instance, held here rather than in a barrel.
- *
- * Kept because `ServiceContext` still asks for it, and that class is deleted by the
- * slice that replaces it with `boot`. Nothing new should reach for it: the sanctioned
- * way to reach an instance is `getDataLayer()` from `src/services.ts`, which is
- * what survives.
- */
-export class DataIntegrationFactory {
-	private static instance: DataLayer | null = null;
-	private static config: ConfigOverrides | undefined = undefined;
-
-	static async createInstance(config?: ConfigOverrides): Promise<DataLayer> {
-		if (DataIntegrationFactory.instance) {
-			return DataIntegrationFactory.instance;
-		}
-		try {
-			const service = await openDataLayer(config ?? {});
-			await service.initialize();
-			DataIntegrationFactory.instance = service;
-			DataIntegrationFactory.config = config;
-			return service;
-		} catch (error) {
-			throw new Error(
-				`Failed to create DataIntegration: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
-	}
-
-	static getInstance(): DataLayer {
-		if (!DataIntegrationFactory.instance) {
-			throw new Error("DataIntegration not initialized. Call createInstance first.");
-		}
-		return DataIntegrationFactory.instance;
-	}
-
-	static isInitialized(): boolean {
-		return DataIntegrationFactory.instance !== null;
-	}
-
-	static async closeInstance(): Promise<void> {
-		if (!DataIntegrationFactory.instance) return;
-		try {
-			await DataIntegrationFactory.instance.close();
-		} catch (error) {
-			console.error("DataIntegration close failed:", error);
-		} finally {
-			DataIntegrationFactory.instance = null;
-			DataIntegrationFactory.config = undefined;
-		}
-	}
-
-	static async recreateInstance(newConfig?: ConfigOverrides): Promise<DataLayer> {
-		await DataIntegrationFactory.closeInstance();
-		return DataIntegrationFactory.createInstance(newConfig ?? DataIntegrationFactory.config);
-	}
-
-	static getConfig(): ConfigOverrides | undefined {
-		return DataIntegrationFactory.config;
-	}
 }

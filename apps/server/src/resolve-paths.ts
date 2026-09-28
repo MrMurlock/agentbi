@@ -50,8 +50,8 @@ export interface ResolvedPaths {
  * what "not configured" looks like in this repository. Treating it as configured
  * would resolve `CONFIG_ROOT=""` to a root of `""` — which `ConfigLoader` rejects
  * with "a metric layer root is required" and which no later message could tie back
- * to a mistyped env file. The same discipline `generation-marker.ts` already
- * applies to `DUCKDB_PATH`.
+ * to a mistyped env file. The same discipline this repository applies everywhere a
+ * variable can be set and empty — `DUCKDB_PATH` was the first.
  */
 function configured(env: NodeJS.ProcessEnv, key: string): string | undefined {
 	const value = env[key];

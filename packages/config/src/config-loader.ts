@@ -284,6 +284,28 @@ export class ConfigLoader {
 	}
 
 	/**
+	 * The root's global configuration, read fresh from `conf.yaml`.
+	 *
+	 * **Not** a shortcut for `get().conf`, and the difference is the whole point of this
+	 * method. `get()` reads the seed and then **throws** when the layer is empty, so on
+	 * the boot that creates the layer — the only boot that needs the seed — `get()`
+	 * gives the caller nothing at all. Reading the file directly is what makes the
+	 * seed readable in exactly the state where it is needed and useless everywhere
+	 * else.
+	 *
+	 * **`this.memo` is not touched.** A memo populated from a conf-only read would
+	 * stop meaning "the layer this loader holds", and `writeDomains`' `kpis: []`
+	 * fallback depends on that meaning: it is sound only because a cold-start
+	 * `writeDomains` follows a both-empty *throw*, which leaves the memo `null`.
+	 *
+	 * Returns `null` when the file is absent — the same optional contract `get()`
+	 * reports — and throws on a malformed one, naming it.
+	 */
+	getConf(): ConfDefinition | null {
+		return readConf(this.configPath);
+	}
+
+	/**
 	 * The whole layer: every domain and every KPI, validated and cross-checked.
 	 *
 	 * Reads disk on the first call and memory after it. Only `write` changes
@@ -468,7 +490,14 @@ export class ConfigLoader {
 			}
 
 			await this.commitDomains(stagingRoot, root);
-			this.memo = { conf: this.memo?.conf ?? null, domains: committed, kpis: this.memo?.kpis ?? [] };
+			// **`conf` comes from disk, not from the memo.** The memo is `null` on a cold
+			// start — the both-empty `get()` threw — so `this.memo?.conf ?? null` reported
+			// `null` for a root whose `conf.yaml` was sitting there, and `get()` and disk
+			// then disagreed about the seed after every first run. This method is already
+			// an I/O verb, the file is already on disk, and the file is the only source
+			// that answers both cases: a cold start (memo `null`) and a catalogue with no
+			// KPIs (where `get()` would succeed and `layer.conf` would agree anyway).
+			this.memo = { conf: readConf(root), domains: committed, kpis: this.memo?.kpis ?? [] };
 			return { written: committed.map((domain) => domain.id), failed: [] };
 		} finally {
 			// Takes the retired catalogue with it, so the replacement needs no cleanup

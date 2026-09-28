@@ -753,6 +753,67 @@ describe("ConfigLoader.writeDomains", () => {
 	});
 });
 
+	it("C7: getConf() returns the seed without touching the memo", async () => {
+		// The two constraints, both pinned. **It reads the file**, not the memo: a root
+		// holding only a seed does not load, so `get()` throws and there is no memo to
+		// read — which is the only situation boot needs the seed in.
+		const confOnly = stageEmptyRoot();
+		copyFileSync(join(FIXTURES, CONF_YAML), join(confOnly, CONF_YAML));
+		const loader = new ConfigLoader(confOnly);
+
+		await expect(loader.get()).rejects.toThrow(/No KPI configuration found/);
+		expect(loader.getConf()).toEqual({ domains: { count: 6 } });
+
+		// **And it does not touch the memo.** A memo set from a conf-only read would stop
+		// meaning "the layer this loader holds", and `writeDomains`' `kpis: []` fallback
+		// is sound only while a cold-start `writeDomains` follows a both-empty *throw*.
+		// Observable as: the layer still does not load afterwards.
+		await expect(loader.get()).rejects.toThrow(/No KPI configuration found/);
+
+		// Absent is `null`, the same optional contract `get()` reports — including for a
+		// root that does not exist at all, since this reports what is *declared* and the
+		// caller is about to create one.
+		expect(new ConfigLoader(stageEmptyRoot()).getConf()).toBeNull();
+		expect(new ConfigLoader(join(confOnly, "..", "no-such-root")).getConf()).toBeNull();
+		// Malformed is still a throw, naming the file, exactly as a `get()` would report it.
+		const broken = stageConfRoot();
+		writeConf(broken, "domains:\n  count: not-a-number\n");
+		expect(() => new ConfigLoader(broken).getConf()).toThrow(/Invalid conf file '.*conf\.yaml'/);
+	});
+
+	it("W8: writeDomains takes conf from disk, so a cold start's memo is not null", async () => {
+		// The second of the two places `get()` and disk disagreed about `conf`, and the
+		// one `getConf()` exposed: after Stage A commits on a cold start the served memo
+		// reported `conf: null` for a root whose `conf.yaml` was on disk.
+		const root = stageEmptyRoot();
+		copyFileSync(join(FIXTURES, CONF_YAML), join(root, CONF_YAML));
+		const loader = new ConfigLoader(root);
+
+		// A cold start: the both-empty read throws, so the memo is `null` going in.
+		await expect(loader.get()).rejects.toThrow(/No KPI configuration found/);
+
+		await loader.writeDomains([domain("comercial")]);
+
+		// The memo now carries the seed read from disk, not `null`.
+		const config = await loader.get();
+		expect(config.conf).toEqual({ domains: { count: 6 } });
+		// ...and the file was neither read into the layer nor altered by the commit.
+		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual({ domains: { count: 6 } });
+	});
+
+	it("W8: a root with no conf.yaml still gets conf: null", async () => {
+		const root = stageEmptyRoot();
+		const loader = new ConfigLoader(root);
+		await expect(loader.get()).rejects.toThrow(/No KPI configuration found/);
+
+		await loader.writeDomains([domain("comercial")]);
+
+		// The fix reads a file that is not there, so this must still be `null` and the
+		// package must still write no file to stand in for it.
+		expect((await loader.get()).conf).toBeNull();
+		expect(existsSync(join(root, CONF_YAML))).toBe(false);
+	});
+
 describe("conf.yaml", () => {
 	it("C1: the minimum shape {domains: {count}} validates and comes back as written", async () => {
 		const config = await new ConfigLoader(stageConfRoot()).get();

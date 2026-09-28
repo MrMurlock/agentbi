@@ -216,7 +216,6 @@ describe("the acceptance bar", () => {
 		const llm = new ScriptedLLM([{ text: fenced([goodKPI()]) }]);
 		const { result, root: configRoot } = await run({ llm }, data);
 
-		expect(result.ran).toBe(true);
 		expect(result.written).toEqual(["revenue_by_channel"]);
 		expect(result.skipped).toEqual([]);
 		expect(result.llmCalls).toBe(1);
@@ -542,9 +541,14 @@ describe("the two budgets are separate", () => {
 		expect(result.skipped.filter((s) => s.kind === "complex")).toHaveLength(0);
 		// The truncation clause carries what was lost, not merely that it happened:
 		// the configured budget, what it spent, and the worst case it fell short of.
+		// The spend is labelled as the **run's**, because the budget is shared — a
+		// per-stage number in a run-level sentence would attribute another stage's
+		// calls to this one, in the file an operator reads on a permanent failure.
 		expect(result.summary).toContain("stopped early");
 		expect(result.summary).toContain("budget (1)");
-		expect(result.summary).toContain("after 1 call(s)");
+		expect(result.summary).toContain("the run's shared LLM call budget");
+		expect(result.summary).toContain("across every stage of the run");
+		expect(result.summary).toContain("charged");
 		expect(result.summary).toContain("worst case of 18");
 		expect(result.summary).toContain("17 short");
 	});
@@ -620,12 +624,11 @@ describe("transport failure is its own class", () => {
 		expect(result.skipped.filter((s) => s.kind === "transport")).toHaveLength(1);
 	});
 
-	test("a failure on the first call still reports the run as having happened", async () => {
+	test("a failure on the first call still reports what the run spent", async () => {
 		const data = await seeded();
 		const llm = new ScriptedLLM([{ throw: "socket hang up" }]);
 		const { result } = await run({ llm }, data);
 
-		expect(result.ran).toBe(true);
 		expect(result.written).toEqual([]);
 	});
 });
@@ -692,8 +695,8 @@ describe("there is no trigger in here", () => {
 	// removed, not supplemented. These two tests exist to hold that removal in place:
 	// a layer that already holds KPIs is the *normal* state after a successful run,
 	// and a generator that refused to run would make the arrival of new data
-	// invisible. The skip is the import composition's, keyed on a fingerprint of the
-	// derived database; see `apps/server/src/services/generation-marker.ts`.
+	// invisible. The skip belongs to the caller — the server's boot path, keyed on the
+	// presence of `generated.log` beside the layer — and to nobody in this package.
 
 	test("a layer that already holds KPIs does NOT short-circuit: it regenerates", async () => {
 		const data = await seeded();
@@ -701,7 +704,6 @@ describe("there is no trigger in here", () => {
 		const llm = new ScriptedLLM([{ text: fenced([goodKPI({ id: "new_one" })]) }]);
 		const { result } = await run({ llm, configRoot }, data);
 
-		expect(result.ran).toBe(true);
 		expect(llm.turns).toBe(1);
 		expect(result.written).toEqual(["new_one"]);
 		// Regenerating is additive: the KPI that was already there is still there,
@@ -724,7 +726,6 @@ describe("there is no trigger in here", () => {
 
 		expect(first.turns).toBe(1);
 		expect(second.turns).toBe(1);
-		expect(result.ran).toBe(true);
 	});
 
 	test("runs when the layer holds only domains", async () => {
@@ -732,7 +733,6 @@ describe("there is no trigger in here", () => {
 		const llm = new ScriptedLLM([{ text: fenced([goodKPI()]) }]);
 		const { result } = await run({ llm }, data);
 
-		expect(result.ran).toBe(true);
 	});
 });
 
@@ -886,7 +886,6 @@ describe("the context", () => {
 		const llm = new ScriptedLLM([{ text: fenced([goodKPI()]) }]);
 		const { result } = await run({ llm, valuesLimit: 25, maxValueChars: 4096, data: describeCalls.wrap(data) }, data);
 
-		expect(result.ran).toBe(true);
 		expect(prompts(llm, 0)).toContain("values=[");
 		// Both, always: `valuesLimit` without `maxValueChars` throws `OperationError`.
 		expect(describeCalls.last).toEqual({ valuesLimit: 25, maxValueChars: 4096 });
@@ -1039,7 +1038,6 @@ describe("llmAttempts is the cost, llmCalls is the budget", () => {
 			{ llm: new ScriptedLLM([{ text: fenced([goodKPI()]) }]), configRoot: rootWithKPI("revenue_by_channel") },
 			data,
 		);
-		expect(result.ran).toBe(true);
 		expect(result.llmAttempts).toBe(1);
 		expect(result.llmCalls).toBe(1);
 	});

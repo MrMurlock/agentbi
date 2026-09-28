@@ -38,9 +38,12 @@ import type { DataLayer } from "./data-access";
 /**
  * The instances one process is serving.
  *
- * Partial by design: `boot` publishes each instance **as it constructs it**, so a
- * caller that only needs the config loader does not have to have opened the
- * database, and a caller that needs both is not told which one to wait for.
+ * Both keys are optional **because this is a type, not a claim about the boot path.**
+ * `boot` publishes both together and `dataLayer` is a required dependency, so no caller
+ * needs only one — the original justification ("a caller needing only the loader does
+ * not have to have opened the database") was unachievable. What the optionality buys is
+ * that each *accessor* can name precisely what is missing, rather than both failing on
+ * an absent pair.
  */
 export interface Services {
 	dataLayer?: DataLayer;
