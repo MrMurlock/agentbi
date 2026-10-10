@@ -1,0 +1,141 @@
+/**
+ * The agent runtime: one deep agent, the orchestrator, per-domain subagents,
+ * and one answer per `ask`.
+ *
+ * **Constructed ONCE at startup.** The config memoizes and the domains are
+ * predefined, so per-request construction would graph-compile per request and
+ * break checkpointer thread continuity — the runtime is a startup object, not
+ * a per-question factory. S4's entry point owns the construction; `main.ts`
+ * still knows nothing about it.
+ *
+ * **`ask` is the whole output contract (v7 simplification).** One question →
+ * orchestrator → `task` → domain subagents → the plain final answer, through a
+ * PLAIN `agent.invoke()` — no progress lines, no delegations harvesting, no
+ * event stream: the machinery v7 removed, and its removal is why `ask` can be
+ * one line.
+ *
+ * **The thread id is the caller's.** The checkpointer keys on it: same id
+ * reuses the thread's state (continuity), a fresh one starts clean, and an
+ * omitted one gets a runtime-generated one — the REPL/session owns continuity,
+ * the runtime only defaults it.
+ *
+ * **Models are the conf roles, injected.** `models.orchestrator` drives the
+ * top-level agent, `models.subagents` every domain subagent; the two MAY be
+ * different instances/providers, decided by the caller reading conf's
+ * `llm.*` — a missing key fails in chat-model's construction (S1).
+ *
+ * The checkpointer is a `MemorySaver`: the installed deepagents/langgraph
+ * reject the boolean literal for root graphs ("checkpointer: true cannot be
+ * used for root graphs"), and the MemorySaver IS the in-memory semantics the
+ * card pins for AC 3 — the Postgres saver + the Prisma checkpointer schema
+ * remain the later swap of exactly this one expression.
+ */
+
+import { MemorySaver } from "@langchain/langgraph";
+import { createDeepAgent, type DeepAgent, type SubAgent } from "deepagents";
+import type { BaseLanguageModel } from "@langchain/core/language_models/base";
+import type { BaseMessage } from "@langchain/core/messages";
+import type { ConfigLoader } from "config";
+import { buildDomainSubagentSpecs } from "./domain-subagents";
+import { kpiDigest, orchestratorPrompt } from "./prompts-binding";
+import { type MakeKpiToolsOptions, ToolSurfaceError } from "./tools";
+import type { DataLayer } from "../data-access";
+
+export interface AgentRuntimeDeps {
+	/** The metric layer's loader, injected (no second construction — gate G3). */
+	configLoader: ConfigLoader;
+	/** The data layer the S2 tools operate through, injected. */
+	dataLayer: DataLayer;
+	/** The conf-declared role models; MAY differ. */
+	models: {
+		orchestrator: BaseLanguageModel;
+		subagents: BaseLanguageModel;
+	};
+	/** S2's registration-only seam, handed straight through to the tool surface. */
+	allowNativeSql?: boolean;
+}
+
+export interface AgentRuntime {
+	/**
+	 * One question → orchestrator → task → domain subagents → the PLAIN final
+	 * answer. `threadId` is a caller-supplied argument (the REPL/session owns
+	 * it); omitted gets a runtime-generated one.
+	 */
+	ask(prompt: string, threadId?: string): Promise<string>;
+	/** One row per domain, with its KPI count — the live memo, read per call. */
+	listDomains(): Promise<{ id: string; name: string; kpis: number }[]>;
+	/** The KPI digest (id — name lines), scoped or whole layer; unknown domain is a repairable throw. */
+	listKpis(domainId?: string): Promise<string>;
+}
+
+/** The last AI turn of a finished run: the orchestrated answer, whatever the graph recorded before it. */
+export function lastAiText(state: { messages: BaseMessage[] }): string {
+	for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+		const message = state.messages[index];
+		if (message?.getType() === "ai") {
+			// `.text` is the BaseMessage getter: a string content stays, a block
+			// array (several providers' default turn shape) flattens to its text —
+			// a live answer must resolve to words, never to an empty string.
+			return message.text ?? "";
+		}
+	}
+	return "";
+}
+
+/**
+ * Assemble the runtime. The subagents are compiled with the conf's `subagents`
+ * model and the orchestrator with its own — the two roles' divergence is a
+ * conf decision this function simply carries.
+ */
+export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentRuntime> {
+	const cfg = await deps.configLoader.get();
+	const toolOptions: MakeKpiToolsOptions = { allowNativeSql: deps.allowNativeSql };
+	const subagents: SubAgent[] = await buildDomainSubagentSpecs(
+		deps.configLoader,
+		deps.dataLayer,
+		deps.models.subagents,
+		toolOptions,
+	);
+	const agent: DeepAgent = createDeepAgent({
+		model: deps.models.orchestrator,
+		subagents,
+		systemPrompt: orchestratorPrompt(cfg.domains),
+		checkpointer: new MemorySaver(),
+	});
+
+	return {
+		async ask(prompt: string, threadId?: string): Promise<string> {
+			const thread = threadId ?? `ask-${crypto.randomUUID()}`;
+			// PLAIN invoke — no projection, no events, no harvest: the answer IS the
+			// runtime's whole output (the v7 simplification, verbatim).
+			const state = await agent.invoke(
+				{ messages: [{ role: "user", content: prompt }] },
+				{ configurable: { thread_id: thread } },
+			);
+			return lastAiText(state as unknown as { messages: BaseMessage[] });
+		},
+		listDomains: async () => {
+			// The LIVE memo, both halves, exactly as the S2 tool surface reads it —
+			// no snapshot from construction time.
+			const c = await deps.configLoader.get();
+			return c.domains.map((d) => ({ id: d.id, name: d.name, kpis: c.kpis.filter((k) => k.domain === d.id).length }));
+		},
+		listKpis: async (domainId?: string) => {
+			const c = await deps.configLoader.get();
+			if (domainId === undefined) {
+				// One digest builder for prompt and browse: the two can never drift.
+				return kpiDigest(c.kpis);
+			}
+			const domain = c.domains.find((d) => d.id === domainId);
+			// Repairable unknown-domain hint: the fix is exactly what the message says.
+			if (domain === undefined) {
+				const available = c.domains.map((d) => d.id);
+				throw new ToolSurfaceError(
+					`No domain '${domainId}'. Available domains: ${available.length > 0 ? available.join(", ") : "(none)"}.`,
+				);
+			}
+			// Same construction as the subagent prompt's KPIs-available line.
+			return kpiDigest(c.kpis.filter((k) => k.domain === domain.id));
+		},
+	};
+}
