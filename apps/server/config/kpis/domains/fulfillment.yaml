@@ -1,0 +1,4 @@
+id: fulfillment
+name: Fulfillment
+description: Responsable de análisis de procesamiento de órdenes y cumplimiento
+responsibility: ¿Qué tan bien estamos procesando las órdenes?

@@ -1,0 +1,31 @@
+id: ingresos_por_canal
+domain: comercial
+name: Ingresos y Ticket Promedio por Canal de Venta
+description: >-
+  Compara los ingresos totales y el ticket promedio entre los canales ONLINE y STORE. Permite evaluar qué canal aporta
+  más valor y cómo se distribuye la demanda.
+sqlQuery: >-
+  SELECT channel, SUM(subtotal - discount_amount) AS ingreso_neto, COUNT(*) AS cantidad_ordenes, AVG(total_amount) AS
+  ticket_promedio, SUM(shipping_amount) AS total_envios FROM sales_order WHERE CAST(created_at AS TIMESTAMP) >=
+  :start_date AND CAST(created_at AS TIMESTAMP) <= :end_date GROUP BY channel ORDER BY ingreso_neto DESC
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: breakdown
+visualizationType: grouped_bar
+unit: $
+higherIsBetter: true
+tags:
+  - canal
+  - ingresos
+  - ticket-promedio
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order

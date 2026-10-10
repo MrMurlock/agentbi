@@ -1,0 +1,24 @@
+id: returned_item_condition_distribution
+domain: devoluciones
+name: Returned Item Condition Distribution
+description: >-
+  Distribution of returned items by condition (e.g., new, used, damaged), informing restocking decisions and quality
+  control.
+sqlQuery: >-
+  SELECT ri.condition, COUNT(*) AS item_count, SUM(ri.refund_amount) AS total_refund FROM return_item ri GROUP BY
+  ri.condition ORDER BY item_count DESC
+parameters: []
+outputFormat: distribution
+visualizationType: pie
+unit: count
+higherIsBetter: true
+tags:
+  - devoluciones
+  - condicion
+  - inventario
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - return_item

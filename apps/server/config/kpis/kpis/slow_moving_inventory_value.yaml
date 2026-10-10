@@ -1,0 +1,37 @@
+id: slow_moving_inventory_value
+domain: inventario
+name: Valor de Inventario de Movimiento Lento
+description: >-
+  Mide el valor monetario del inventario actual cuyos productos no tuvieron ventas dentro del rango de fechas analizado.
+  Identifica capital inmovilizado que podría generar mermas, obsolescencia o costos de bodega innecesarios.
+sqlQuery: >-
+  SELECT :end_date AS date, COUNT(*) AS slow_moving_products, COALESCE(SUM(sm.qty_on_hand * p.cost), 0) AS
+  slow_moving_value FROM ( SELECT st.product_id, SUM(st.quantity_on_hand - st.quantity_reserved) AS qty_on_hand FROM
+  stock st GROUP BY st.product_id HAVING SUM(st.quantity_on_hand - st.quantity_reserved) > 0 ) sm JOIN product p ON p.id
+  = sm.product_id LEFT JOIN ( SELECT DISTINCT soi.product_id FROM sales_order_item soi JOIN sales_order so ON so.id =
+  soi.sales_order_id WHERE so.created_at >= :start_date AND so.created_at <= :end_date ) recent ON recent.product_id =
+  sm.product_id WHERE recent.product_id IS NULL
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: timeSeries
+visualizationType: line
+unit: $
+higherIsBetter: false
+tags:
+  - inventario
+  - liquidez
+  - capital-inmovilizado
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - stock
+    - product
+    - sales_order_item
+    - sales_order

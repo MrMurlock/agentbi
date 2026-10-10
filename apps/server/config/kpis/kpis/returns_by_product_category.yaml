@@ -1,0 +1,28 @@
+id: returns_by_product_category
+domain: devoluciones
+name: Returns by Product Category
+description: >-
+  Count and refund total of returns broken down by product category, highlighting categories with disproportionate
+  return activity.
+sqlQuery: >-
+  SELECT c.name AS category_name, COUNT(DISTINCT ro.id) AS return_count, SUM(ri.refund_amount) AS total_refund FROM
+  return_order ro JOIN return_item ri ON ri.return_order_id = ro.id JOIN product p ON p.id = ri.product_id JOIN category
+  c ON c.id = p.category_id GROUP BY c.name ORDER BY return_count DESC
+parameters: []
+outputFormat: breakdown
+visualizationType: bar
+unit: count
+higherIsBetter: false
+tags:
+  - devoluciones
+  - producto
+  - categoria
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - return_order
+    - return_item
+    - product
+    - category

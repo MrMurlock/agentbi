@@ -1,0 +1,34 @@
+id: tasa_devolucion_valor
+domain: comercial
+name: Tasa de Devolución por Valor y Motivo
+description: >-
+  Mide el monto total de reembolsos y la cantidad de devoluciones agrupadas por motivo. Permite identificar qué razones
+  de devolución impactan más el ingreso y orientar acciones de mejora comercial.
+sqlQuery: >-
+  SELECT ro.reason AS motivo, COUNT(DISTINCT ro.id) AS cantidad_devoluciones, SUM(ri.quantity) AS unidades_devueltas,
+  SUM(ri.refund_amount) AS monto_reembolsado, AVG(ri.refund_amount) AS promedio_reembolso FROM return_item ri JOIN
+  return_order ro ON ri.return_order_id = ro.id WHERE CAST(ro.created_at AS TIMESTAMP) >= :start_date AND
+  CAST(ro.created_at AS TIMESTAMP) <= :end_date GROUP BY ro.reason ORDER BY monto_reembolsado DESC
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: breakdown
+visualizationType: bar
+unit: $
+higherIsBetter: false
+tags:
+  - devoluciones
+  - reembolso
+  - satisfaccion
+  - motivo
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - return_item
+    - return_order

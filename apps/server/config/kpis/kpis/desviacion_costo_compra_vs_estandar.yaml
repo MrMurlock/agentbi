@@ -1,0 +1,40 @@
+id: desviacion_costo_compra_vs_estandar
+domain: abastecimiento
+name: Desviación de costo de compra vs costo estándar
+description: >-
+  Mide por categoría el % en que el costo real pagado a proveedores (purchase_order_item.subtotal) se desvía del costo
+  estándar del producto (product.cost). Un valor negativo indica compras por debajo del costo de referencia (compra
+  eficiente); un valor positivo alerta sobre pagos sobreprecio. Se desglosa por categoría para ubicar dónde se pierde
+  margen.
+sqlQuery: >-
+  SELECT c.name AS categoria, SUM(poi.quantity) AS unidades_compradas, SUM(poi.subtotal) AS costo_compra_real,
+  SUM(poi.quantity * p.cost) AS costo_estandar, SUM(poi.subtotal - poi.quantity * p.cost) AS desviacion_monto,
+  ROUND(100.0 * SUM(poi.subtotal - poi.quantity * p.cost) / NULLIF(SUM(poi.quantity * p.cost), 0), 2) AS pct_desviacion
+  FROM purchase_order_item poi JOIN purchase_order po ON po.id = poi.purchase_order_id JOIN product p ON p.id =
+  poi.product_id JOIN category c ON c.id = p.category_id WHERE CAST(po.ordered_at AS TIMESTAMP) BETWEEN :start_date AND
+  :end_date GROUP BY c.name ORDER BY ABS(SUM(poi.subtotal - poi.quantity * p.cost)) DESC
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: breakdown
+visualizationType: bar
+unit: '%'
+higherIsBetter: false
+tags:
+  - abastecimiento
+  - costo
+  - compras
+  - categorias
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - purchase_order_item
+    - purchase_order
+    - product
+    - category

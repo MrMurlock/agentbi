@@ -1,0 +1,32 @@
+id: cobertura_multiples_proveedores
+domain: abastecimiento
+name: Cobertura de proveedores alternativos por producto
+description: >-
+  Porcentaje de productos activos que cuentan con al menos N proveedores en product_supplier. Una cobertura alta permite
+  comparar precios y lead_time entre proveedores (compra eficiente y con menor riesgo de desabastecimiento).
+sqlQuery: >-
+  SELECT COUNT(*) AS productos_evaluados, SUM(CASE WHEN t.proveedores >= :min_suppliers THEN 1 ELSE 0 END) AS
+  productos_cubiertos, ROUND(100.0 * SUM(CASE WHEN t.proveedores >= :min_suppliers THEN 1 ELSE 0 END) / COUNT(*), 2) AS
+  pct_cobertura FROM (SELECT ps.product_id, COUNT(*) AS proveedores, SUM(CASE WHEN ps.is_primary = 1 THEN 1 ELSE 0 END)
+  AS proveedores_primarios FROM product_supplier ps JOIN product p ON p.id = ps.product_id WHERE p.status = 'ACTIVE'
+  GROUP BY ps.product_id) t
+parameters:
+  - name: min_suppliers
+    type: number
+    required: true
+outputFormat: value
+visualizationType: gauge
+unit: '%'
+higherIsBetter: true
+tags:
+  - abastecimiento
+  - proveedores
+  - riesgo
+  - cobertura
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - product_supplier
+    - product

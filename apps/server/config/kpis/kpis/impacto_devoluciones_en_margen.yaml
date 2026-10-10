@@ -1,0 +1,42 @@
+id: impacto_devoluciones_en_margen
+domain: rentabilidad
+name: Impacto de devoluciones sobre el margen mensual
+description: >-
+  Compara el margen bruto mensual con el monto de devoluciones registradas en el mismo mes, mostrando el margen neto
+  resultante. Mide cuánto del beneficio se pierde por devoluciones (cambios de opinión, productos defectuosos, pedidos
+  equivocados).
+sqlQuery: >-
+  WITH mes_margen AS (SELECT date_trunc('month', CAST(so.created_at AS TIMESTAMP)) AS mes, SUM(soi.subtotal -
+  soi.unit_cost * soi.quantity) AS margen_bruto FROM sales_order_item soi JOIN sales_order so ON soi.sales_order_id =
+  so.id WHERE CAST(so.created_at AS TIMESTAMP) >= :start_date AND CAST(so.created_at AS TIMESTAMP) <= :end_date GROUP BY
+  1), mes_devoluciones AS (SELECT date_trunc('month', CAST(ro.created_at AS TIMESTAMP)) AS mes, SUM(ri.refund_amount) AS
+  devoluciones FROM return_item ri JOIN return_order ro ON ri.return_order_id = ro.id WHERE CAST(ro.created_at AS
+  TIMESTAMP) >= :start_date AND CAST(ro.created_at AS TIMESTAMP) <= :end_date GROUP BY 1) SELECT COALESCE(m.mes, d.mes)
+  AS mes, COALESCE(m.margen_bruto, 0) AS margen_bruto, COALESCE(d.devoluciones, 0) AS devoluciones,
+  COALESCE(m.margen_bruto, 0) - COALESCE(d.devoluciones, 0) AS margen_neto, COALESCE(d.devoluciones, 0) /
+  NULLIF(COALESCE(m.margen_bruto, 0), 0) AS impacto_devoluciones_pct FROM mes_margen m FULL OUTER JOIN mes_devoluciones
+  d ON m.mes = d.mes ORDER BY 1
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: timeSeries
+visualizationType: waterfall
+unit: CLP
+higherIsBetter: true
+tags:
+  - rentabilidad
+  - devoluciones
+  - impacto
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order_item
+    - sales_order
+    - return_item
+    - return_order

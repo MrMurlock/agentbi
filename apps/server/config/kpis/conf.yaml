@@ -1,0 +1,15 @@
+domains:
+  count: 6
+llm:
+  orchestrator:
+    provider: google
+    model: "gemini-3.5-flash-lite"
+  subagents:
+    provider: zen
+    model: "mimo-v2.5"
+  kpiGenerator:
+    provider: zen
+    model: "mimo-v2.5"
+  reportWriter:
+    provider: zen
+    model: "mimo-v2.5"

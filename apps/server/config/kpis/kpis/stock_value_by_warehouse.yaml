@@ -1,0 +1,28 @@
+id: stock_value_by_warehouse
+domain: inventario
+name: Valor de Inventario por Bodega/Tienda
+description: >-
+  Mide el valor total del inventario (cantidad en mano × costo unitario) distribuido por cada bodega o tienda. Permite
+  identificar dónde está inmovilizado el capital y si la distribución geográfica es coherente con la demanda.
+sqlQuery: >-
+  SELECT w.code AS warehouse_code, w.name AS warehouse_name, w.type AS warehouse_type, SUM(st.quantity_on_hand) AS
+  total_units, SUM(st.quantity_on_hand * p.cost) AS inventory_value FROM stock st JOIN product p ON st.product_id = p.id
+  JOIN warehouse w ON st.warehouse_id = w.id GROUP BY w.code, w.name, w.type ORDER BY inventory_value DESC
+parameters: []
+outputFormat: breakdown
+visualizationType: bar
+unit: $
+higherIsBetter: false
+tags:
+  - inventario
+  - valor
+  - bodega
+  - distribución
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - stock
+    - product
+    - warehouse

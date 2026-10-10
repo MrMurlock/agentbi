@@ -1,0 +1,32 @@
+id: avg_order_to_delivery_days
+domain: fulfillment
+name: Ciclo promedio de orden a entrega (días)
+description: >-
+  Mide los días promedio entre la creación de la orden de venta y la entrega efectiva del envío (shipment.delivered_at).
+  Indica qué tan rápido estamos procesando y completando las órdenes; menor es mejor.
+sqlQuery: >-
+  SELECT ROUND(AVG(date_diff('day', CAST(so.created_at AS TIMESTAMP), CAST(sh.delivered_at AS TIMESTAMP))), 2) AS
+  avg_fulfillment_days FROM sales_order so JOIN shipment sh ON sh.sales_order_id = so.id WHERE CAST(so.created_at AS
+  TIMESTAMP) >= CAST(:start_date AS TIMESTAMP) AND CAST(so.created_at AS TIMESTAMP) <= CAST(:end_date AS TIMESTAMP)
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: timeSeries
+visualizationType: line
+unit: days
+higherIsBetter: false
+tags:
+  - fulfillment
+  - delivery
+  - cycle-time
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order
+    - shipment

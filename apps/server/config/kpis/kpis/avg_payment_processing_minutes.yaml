@@ -1,0 +1,32 @@
+id: avg_payment_processing_minutes
+domain: fulfillment
+name: Tiempo promedio de procesamiento de pago (minutos)
+description: >-
+  Mide los minutos promedio entre la creación de la orden y el registro del pago (payment.paid_at). Captura la
+  eficiencia del primer paso del procesamiento de órdenes; menor es mejor.
+sqlQuery: >-
+  SELECT ROUND(AVG(date_diff('minute', CAST(so.created_at AS TIMESTAMP), CAST(p.paid_at AS TIMESTAMP))), 1) AS
+  avg_payment_minutes FROM sales_order so JOIN payment p ON p.sales_order_id = so.id WHERE CAST(so.created_at AS
+  TIMESTAMP) >= CAST(:start_date AS TIMESTAMP) AND CAST(so.created_at AS TIMESTAMP) <= CAST(:end_date AS TIMESTAMP)
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: timeSeries
+visualizationType: area
+unit: minutes
+higherIsBetter: false
+tags:
+  - fulfillment
+  - payment
+  - processing-speed
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order
+    - payment

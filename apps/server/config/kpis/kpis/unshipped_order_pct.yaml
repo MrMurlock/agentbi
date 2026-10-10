@@ -1,0 +1,38 @@
+id: unshipped_order_pct
+domain: fulfillment
+name: '% de órdenes pagadas sin envío'
+description: >-
+  Porcentaje de órdenes pagadas (status PAID o DELIVERED) que no tienen un registro en shipment, es decir, que quedaron
+  sin despachar. Mide el nivel de cuello de botella en el despacho; menor es mejor.
+sqlQuery: >-
+  SELECT ROUND(100.0 * SUM(CASE WHEN sh.id IS NULL THEN 1 ELSE 0 END) / COUNT(*), 2) AS unshipped_order_pct FROM
+  sales_order so LEFT JOIN shipment sh ON sh.sales_order_id = so.id WHERE so.channel = :channel AND CAST(so.created_at
+  AS TIMESTAMP) >= CAST(:start_date AS TIMESTAMP) AND CAST(so.created_at AS TIMESTAMP) <= CAST(:end_date AS TIMESTAMP)
+parameters:
+  - name: channel
+    type: enum
+    required: true
+    values:
+      - ONLINE
+      - STORE
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: timeSeries
+visualizationType: line
+unit: '%'
+higherIsBetter: false
+tags:
+  - fulfillment
+  - shipping
+  - backlog
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order
+    - shipment

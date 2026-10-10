@@ -1,0 +1,22 @@
+id: return_reason_trend_by_month
+domain: devoluciones
+name: Return Reason Trend by Month
+description: Monthly trend of return counts segmented by return reason, revealing seasonal or emerging issues driving returns.
+sqlQuery: >-
+  SELECT strftime('%Y-%m', CAST(ro.created_at AS TIMESTAMP)) AS month, ro.reason, COUNT(DISTINCT ro.id) AS return_count
+  FROM return_order ro GROUP BY strftime('%Y-%m', CAST(ro.created_at AS TIMESTAMP)), ro.reason ORDER BY month, ro.reason
+parameters: []
+outputFormat: timeSeries
+visualizationType: line
+unit: count
+higherIsBetter: false
+tags:
+  - devoluciones
+  - tendencia
+  - razon
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - return_order

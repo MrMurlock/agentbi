@@ -1,0 +1,41 @@
+id: top_productos_por_ingresos
+domain: comercial
+name: Top Productos por Ingresos
+description: >-
+  Ranking de los productos que más ingresos generaron, con su volumen de unidades vendidas y margen bruto implícito
+  (precio de venta vs costo). Identifica los productos estrella del negocio.
+sqlQuery: >-
+  SELECT p.name AS producto, p.brand AS marca, c.name AS categoria, SUM(soi.subtotal) AS ingreso_total,
+  SUM(soi.quantity) AS unidades_vendidas, SUM(soi.quantity * soi.unit_price - soi.quantity * soi.unit_cost) AS
+  margen_bruto FROM sales_order_item soi JOIN product p ON soi.product_id = p.id JOIN category c ON p.category_id = c.id
+  JOIN sales_order so ON soi.sales_order_id = so.id WHERE CAST(so.created_at AS TIMESTAMP) >= :start_date AND
+  CAST(so.created_at AS TIMESTAMP) <= :end_date GROUP BY p.name, p.brand, c.name ORDER BY ingreso_total DESC LIMIT
+  :top_n
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+  - name: top_n
+    type: number
+    required: true
+outputFormat: ranking
+visualizationType: bar
+unit: $
+higherIsBetter: true
+tags:
+  - productos
+  - ranking
+  - ingresos
+  - margen
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order_item
+    - product
+    - category
+    - sales_order

@@ -1,0 +1,34 @@
+id: margen_bruto_por_canal
+domain: rentabilidad
+name: Margen bruto por canal de venta
+description: >-
+  Comparación del beneficio absoluto y del margen porcentual entre los canales ONLINE y STORE. Permite determinar si el
+  canal de venta es suficientemente rentable o si alguno diluye el beneficio global.
+sqlQuery: >-
+  SELECT so.channel AS canal, SUM(soi.subtotal) AS ingresos, SUM(soi.unit_cost * soi.quantity) AS costo_venta,
+  SUM(soi.subtotal - soi.unit_cost * soi.quantity) AS margen_bruto, (SUM(soi.subtotal) - SUM(soi.unit_cost *
+  soi.quantity)) / NULLIF(SUM(soi.subtotal), 0) AS margen_bruto_pct FROM sales_order_item soi JOIN sales_order so ON
+  soi.sales_order_id = so.id WHERE CAST(so.created_at AS TIMESTAMP) >= :start_date AND CAST(so.created_at AS TIMESTAMP)
+  <= :end_date GROUP BY so.channel ORDER BY so.channel
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: comparison
+visualizationType: grouped_bar
+unit: CLP
+higherIsBetter: true
+tags:
+  - rentabilidad
+  - canal
+  - comparacion
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order_item
+    - sales_order

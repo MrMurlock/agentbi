@@ -1,0 +1,33 @@
+id: ingresos_por_region
+domain: comercial
+name: Ingresos por Región de Envío
+description: >-
+  Distribución de los ingresos netos y la cantidad de órdenes por región de Chile según la dirección de envío. Permite
+  entender la penetración geográfica y priorizar mercados.
+sqlQuery: >-
+  SELECT so.shipping_region, SUM(so.subtotal - so.discount_amount) AS ingreso_neto, COUNT(DISTINCT so.id) AS
+  cantidad_ordenes, COUNT(DISTINCT so.customer_id) AS clientes_unicos FROM sales_order so WHERE CAST(so.created_at AS
+  TIMESTAMP) >= :start_date AND CAST(so.created_at AS TIMESTAMP) <= :end_date GROUP BY so.shipping_region ORDER BY
+  ingreso_neto DESC
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: breakdown
+visualizationType: bar
+unit: $
+higherIsBetter: true
+tags:
+  - region
+  - geografia
+  - ingresos
+  - ventas
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order

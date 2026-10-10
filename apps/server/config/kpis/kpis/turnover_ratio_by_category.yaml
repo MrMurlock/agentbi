@@ -1,0 +1,41 @@
+id: turnover_ratio_by_category
+domain: inventario
+name: Índice de Rotación de Inventario por Categoría
+description: >-
+  Relaciona el costo de mercancía vendida en el período con el valor actual del inventario por categoría. Un índice bajo
+  indica exceso de stock que no se mueve; un índice muy alto puede indicar desabastecimiento crónico.
+sqlQuery: >-
+  WITH period_cogs AS (SELECT p.category_id, SUM(soi.quantity * soi.unit_cost) AS cogs FROM sales_order_item soi JOIN
+  sales_order so ON soi.sales_order_id = so.id JOIN product p ON soi.product_id = p.id WHERE CAST(so.created_at AS
+  TIMESTAMP) >= :start_date AND CAST(so.created_at AS TIMESTAMP) <= :end_date GROUP BY p.category_id), current_stock AS
+  (SELECT p.category_id, SUM(st.quantity_on_hand * p.cost) AS inv_value FROM stock st JOIN product p ON st.product_id =
+  p.id GROUP BY p.category_id) SELECT c.name AS category, COALESCE(pc.cogs, 0) AS period_cogs, COALESCE(cs.inv_value, 0)
+  AS current_stock_value, CASE WHEN COALESCE(cs.inv_value, 0) > 0 THEN ROUND(COALESCE(pc.cogs, 0) * 1.0 / cs.inv_value,
+  2) ELSE NULL END AS turnover_ratio FROM category c LEFT JOIN period_cogs pc ON c.id = pc.category_id LEFT JOIN
+  current_stock cs ON c.id = cs.category_id WHERE c.id IN (4, 5, 6, 7, 8, 9, 10) ORDER BY turnover_ratio ASC
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: breakdown
+visualizationType: bar
+unit: ratio
+higherIsBetter: true
+tags:
+  - inventario
+  - rotación
+  - eficiencia
+  - categoría
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order_item
+    - sales_order
+    - product
+    - stock
+    - category

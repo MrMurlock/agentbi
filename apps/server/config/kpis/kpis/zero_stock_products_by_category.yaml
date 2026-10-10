@@ -1,0 +1,30 @@
+id: zero_stock_products_by_category
+domain: inventario
+name: Productos sin Stock por Categoría
+description: >-
+  Cuenta los productos que tienen cero unidades en mano en todas las bodegas, agrupados por categoría. Muestra dónde
+  existen quiebres de stock y qué tan grave es el desabastecimiento en cada línea de negocio.
+sqlQuery: >-
+  SELECT c.name AS category, COUNT(DISTINCT p.id) AS total_products, COUNT(DISTINCT CASE WHEN COALESCE(s.total_on_hand,
+  0) = 0 THEN p.id END) AS zero_stock_count, ROUND(100.0 * COUNT(DISTINCT CASE WHEN COALESCE(s.total_on_hand, 0) = 0
+  THEN p.id END) / COUNT(DISTINCT p.id), 1) AS pct_zero_stock FROM product p JOIN category c ON p.category_id = c.id
+  LEFT JOIN (SELECT product_id, SUM(quantity_on_hand) AS total_on_hand FROM stock GROUP BY product_id) s ON p.id =
+  s.product_id WHERE c.id IN (4, 5, 6, 7, 8, 9, 10) GROUP BY c.name ORDER BY pct_zero_stock DESC
+parameters: []
+outputFormat: breakdown
+visualizationType: bar
+unit: productos
+higherIsBetter: false
+tags:
+  - inventario
+  - stockout
+  - desabastecimiento
+  - categoría
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - product
+    - category
+    - stock

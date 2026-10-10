@@ -1,0 +1,32 @@
+id: ingresos_netos_mensuales
+domain: comercial
+name: Ingresos Netos Mensuales
+description: >-
+  Mide la evolución mensual de los ingresos netos (subtotal menos descuentos) del negocio. Permite identificar
+  tendencias de crecimiento o estacionalidad en las ventas del canal total.
+sqlQuery: >-
+  SELECT date_trunc('month', CAST(created_at AS TIMESTAMP)) AS mes, SUM(subtotal - discount_amount) AS ingreso_neto,
+  COUNT(DISTINCT id) AS cantidad_ordenes, SUM(subtotal - discount_amount) / COUNT(DISTINCT id) AS ticket_promedio FROM
+  sales_order WHERE CAST(created_at AS TIMESTAMP) >= :start_date AND CAST(created_at AS TIMESTAMP) <= :end_date GROUP BY
+  1 ORDER BY 1
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: timeSeries
+visualizationType: line
+unit: $
+higherIsBetter: true
+tags:
+  - ingresos
+  - tendencia
+  - ventas
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order

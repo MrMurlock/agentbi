@@ -1,0 +1,34 @@
+id: concentracion_gasto_compras_proveedor
+domain: abastecimiento
+name: Concentración del gasto de compras por proveedor
+description: >-
+  Participación porcentual de cada proveedor en el monto total de compras del período. Permite detectar sobredependencia
+  de un proveedor (riesgo) o fragmentación ineficiente de compras en muchos proveedores sin volumen de negociación.
+sqlQuery: >-
+  SELECT s.name AS proveedor, COUNT(*) AS ordenes_compra, ROUND(SUM(po.total_amount), 2) AS monto_compras, ROUND(100.0 *
+  SUM(po.total_amount) / SUM(SUM(po.total_amount)) OVER (), 2) AS pct_participacion FROM purchase_order po JOIN supplier
+  s ON s.id = po.supplier_id WHERE CAST(po.ordered_at AS TIMESTAMP) BETWEEN :start_date AND :end_date GROUP BY s.name
+  ORDER BY monto_compras DESC
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: breakdown
+visualizationType: donut
+unit: '%'
+higherIsBetter: false
+tags:
+  - abastecimiento
+  - proveedores
+  - gasto
+  - concentracion
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - purchase_order
+    - supplier

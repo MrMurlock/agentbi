@@ -1,0 +1,52 @@
+id: gasto_mensual_compras_proveedor
+domain: abastecimiento
+name: Evolución mensual del gasto de compras
+description: >-
+  Serie mensual del monto comprado, número de órdenes y ticket promedio por proveedor. Permite evaluar la tendencia del
+  gasto de abastecimiento en el tiempo y su estacionalidad frente a la demanda.
+sqlQuery: >-
+  SELECT date_trunc('month', CAST(po.ordered_at AS TIMESTAMP)) AS mes, COUNT(*) AS ordenes_compra,
+  ROUND(SUM(po.total_amount), 2) AS monto_compras, ROUND(AVG(po.total_amount), 2) AS ticket_promedio FROM purchase_order
+  po JOIN supplier s ON s.id = po.supplier_id WHERE CAST(po.ordered_at AS TIMESTAMP) BETWEEN :start_date AND :end_date
+  AND s.name = :supplier_name GROUP BY 1 ORDER BY 1
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+  - name: supplier_name
+    type: enum
+    required: true
+    values:
+      - AndesComputers SACI
+      - CentralTech S.A.
+      - CentralTech y Asociados
+      - ChileByte S.A.
+      - ChileComputers e Hijos
+      - DigitalSur Chile
+      - DigitalSur e Hijos
+      - NorteTech S.A.
+      - PacificTech SpA
+      - SistemaChile Chile
+      - SurElectrónica y Asociados
+      - TechChile Ltda.
+      - TechChile SpA
+      - TechChile e Hijos
+outputFormat: timeSeries
+visualizationType: area
+unit: $
+higherIsBetter: false
+tags:
+  - abastecimiento
+  - gasto
+  - tendencia
+  - proveedores
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - purchase_order
+    - supplier

@@ -1,0 +1,45 @@
+id: days_of_supply_distribution
+domain: inventario
+name: Distribución de Cobertura de Stock (Días de Inventario)
+description: >-
+  Clasifica los 200 productos según cuántos días de cobertura tienen con el stock actual y la velocidad de ventas del
+  período. Permite ver de un vistazo qué proporción del catálogo está en riesgo de quiebre, en zona óptima o con exceso
+  de inventario.
+sqlQuery: >-
+  WITH sales_velocity AS (SELECT soi.product_id, SUM(soi.quantity) AS units_sold FROM sales_order_item soi JOIN
+  sales_order so ON soi.sales_order_id = so.id WHERE CAST(so.created_at AS TIMESTAMP) >= :start_date AND
+  CAST(so.created_at AS TIMESTAMP) <= :end_date GROUP BY soi.product_id), current_stock AS (SELECT product_id,
+  SUM(quantity_on_hand) AS total_on_hand FROM stock GROUP BY product_id), coverage AS (SELECT p.id,
+  COALESCE(cs.total_on_hand, 0) AS on_hand, COALESCE(sv.units_sold, 0) AS units_sold, CASE WHEN COALESCE(sv.units_sold,
+  0) = 0 THEN NULL ELSE COALESCE(cs.total_on_hand, 0) * (date_diff('day', CAST(:start_date AS TIMESTAMP), CAST(:end_date
+  AS TIMESTAMP)) + 1) * 1.0 / sv.units_sold END AS days_of_supply FROM product p LEFT JOIN current_stock cs ON p.id =
+  cs.product_id LEFT JOIN sales_velocity sv ON p.id = sv.product_id) SELECT COALESCE(CASE WHEN days_of_supply <= 15 THEN
+  'Cobertura crítica (≤15d)' WHEN days_of_supply <= 30 THEN 'Cobertura baja (15-30d)' WHEN days_of_supply <= 60 THEN
+  'Cobertura óptima (30-60d)' WHEN days_of_supply <= 90 THEN 'Cobertura alta (60-90d)' ELSE 'Exceso de stock (>90d)'
+  END, 'Sin ventas en período') AS coverage_bucket, COUNT(*) AS product_count, SUM(on_hand) AS total_units FROM coverage
+  GROUP BY 1 ORDER BY 1
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: distribution
+visualizationType: bar
+unit: productos
+higherIsBetter: false
+tags:
+  - inventario
+  - cobertura
+  - stockout
+  - exceso
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order_item
+    - sales_order
+    - stock
+    - product

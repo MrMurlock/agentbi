@@ -1,0 +1,23 @@
+id: refund_value_by_reason
+domain: devoluciones
+name: Refund Value by Return Reason
+description: Breakdown of total refunded amount grouped by return reason, identifying the most costly drivers of returns.
+sqlQuery: >-
+  SELECT ro.reason, SUM(ri.refund_amount) AS total_refund FROM return_order ro JOIN return_item ri ON ri.return_order_id
+  = ro.id GROUP BY ro.reason ORDER BY total_refund DESC
+parameters: []
+outputFormat: breakdown
+visualizationType: bar
+unit: $
+higherIsBetter: false
+tags:
+  - devoluciones
+  - reembolso
+  - razon
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - return_order
+    - return_item

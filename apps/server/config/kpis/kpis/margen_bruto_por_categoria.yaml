@@ -1,0 +1,37 @@
+id: margen_bruto_por_categoria
+domain: rentabilidad
+name: Margen bruto por categoría de producto
+description: >-
+  Distribución del beneficio generado por cada categoría de producto (CPU, GPU, Notebook, Periféricos, etc.), con su
+  margen porcentual. Identifica qué líneas de negocio contribuyen más al beneficio y cuáles erosionan la rentabilidad.
+sqlQuery: >-
+  SELECT c.name AS categoria, SUM(soi.subtotal) AS ingresos, SUM(soi.unit_cost * soi.quantity) AS costo_venta,
+  SUM(soi.subtotal - soi.unit_cost * soi.quantity) AS margen_bruto, (SUM(soi.subtotal) - SUM(soi.unit_cost *
+  soi.quantity)) / NULLIF(SUM(soi.subtotal), 0) AS margen_bruto_pct FROM sales_order_item soi JOIN sales_order so ON
+  soi.sales_order_id = so.id JOIN product p ON soi.product_id = p.id JOIN category c ON p.category_id = c.id WHERE
+  CAST(so.created_at AS TIMESTAMP) >= :start_date AND CAST(so.created_at AS TIMESTAMP) <= :end_date GROUP BY c.name
+  ORDER BY margen_bruto DESC
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: breakdown
+visualizationType: bar
+unit: CLP
+higherIsBetter: true
+tags:
+  - rentabilidad
+  - categoria
+  - analitica
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order_item
+    - sales_order
+    - product
+    - category

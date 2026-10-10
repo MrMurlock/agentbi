@@ -1,0 +1,35 @@
+id: margen_bruto_pct_mensual
+domain: rentabilidad
+name: Porcentaje de margen bruto mensual
+description: >-
+  Margen bruto como porcentaje de los ingresos por ventas (subtotal menos costo de venta dividido por subtotal),
+  desagregado por mes. Permite evaluar la evolución de la rentabilidad y si el beneficio por cada peso vendido es
+  suficiente.
+sqlQuery: >-
+  SELECT date_trunc('month', CAST(so.created_at AS TIMESTAMP)) AS mes, SUM(soi.subtotal) AS ingresos, SUM(soi.unit_cost
+  * soi.quantity) AS costo_venta, SUM(soi.subtotal - soi.unit_cost * soi.quantity) AS margen_bruto, (SUM(soi.subtotal) -
+  SUM(soi.unit_cost * soi.quantity)) / NULLIF(SUM(soi.subtotal), 0) AS margen_bruto_pct FROM sales_order_item soi JOIN
+  sales_order so ON soi.sales_order_id = so.id WHERE CAST(so.created_at AS TIMESTAMP) >= :start_date AND
+  CAST(so.created_at AS TIMESTAMP) <= :end_date GROUP BY 1 ORDER BY 1
+parameters:
+  - name: start_date
+    type: date
+    required: true
+  - name: end_date
+    type: date
+    required: true
+outputFormat: timeSeries
+visualizationType: line
+unit: '%'
+higherIsBetter: true
+tags:
+  - rentabilidad
+  - margen
+  - evolucion
+provenance:
+  source: discovered
+  discoveredAt: '2026-10-10T22:32:52.931Z'
+  certifiedAt: null
+  sourceTables:
+    - sales_order_item
+    - sales_order
