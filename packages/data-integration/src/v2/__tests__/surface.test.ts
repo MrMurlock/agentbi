@@ -27,6 +27,12 @@ const ALLOWED_RUNTIME_EXPORTS = new Set([
 	"MemoryVectorStore",
 	// ingestion
 	"createDefaultParserRegistry",
+	// binder + SELECT guard: component-level operations the package's own probe
+	// path exercises (facade.probeQuery), sanctioned for S2's tool surface so the
+	// app has ONE binder instead of a diverging copy. Internal SQL/id helpers
+	// (quoteIdentifier, formatLiteral, inlineCount, inlineParameters) stay private.
+	"bindNamedParameters",
+	"assertSelectStatement",
 	// config
 	"configSchema",
 	"resolveConfig",
@@ -99,6 +105,8 @@ const TYPE_ONLY_EXPORTS = new Set([
 	"VectorStore",
 	"LineageStore",
 	"StructuredParser",
+	// binder + SELECT guard types (type-only)
+	"BoundNamedParameters",
 	// recorded statement type of the memory fake
 	"RecordedStatement",
 ]);

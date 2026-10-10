@@ -3,6 +3,21 @@ import { configSchema, type ConfigOverrides, type DataIntegrationConfig } from "
 export type { ConfigOverrides, DataIntegrationConfig, IngestionConfig, StructuredEngineConfig, VectorEngineConfig } from "./schema";
 export { configSchema } from "./schema";
 
+/**
+ * A configured string, or `undefined`.
+ *
+ * The `.env` template ships its keys as `KEY=""`, and a blank value is what
+ * "not configured" looks like in this repository — treating it as configured
+ * would hand the schema an empty string where a min(1) field (or a meaningful
+ * one) is expected, instead of letting the field's own default stand.
+ */
+function optionalString(value: string | undefined): string | undefined {
+	if (value === undefined || value.trim() === "") {
+		return undefined;
+	}
+	return value;
+}
+
 function optionalInt(value: string | undefined): number | undefined {
 	if (value === undefined || value.trim() === "") {
 		return undefined;
@@ -21,13 +36,13 @@ function optionalBool(value: string | undefined): boolean | undefined {
 export function configFromEnv(): DataIntegrationConfig {
 	return configSchema.parse({
 		structured: {
-			databasePath: process.env.DUCKDB_PATH,
+			databasePath: optionalString(process.env.DUCKDB_PATH),
 			readonly: optionalBool(process.env.DUCKDB_READONLY),
-			memoryLimit: process.env.DUCKDB_MEMORY_LIMIT,
+			memoryLimit: optionalString(process.env.DUCKDB_MEMORY_LIMIT),
 			threads: optionalInt(process.env.DUCKDB_THREADS),
 		},
 		vector: {
-			host: process.env.CHROMA_HOST,
+			host: optionalString(process.env.CHROMA_HOST),
 			port: optionalInt(process.env.CHROMA_PORT),
 			tls: optionalBool(process.env.CHROMA_TLS),
 		},

@@ -34,6 +34,19 @@ describe("resolveConfig", () => {
 		expect(config.ingestion.chunkSize).toBe(1000);
 	});
 
+	test("a blank environment variable means not configured, so the default stands", () => {
+		// The .env template ships its keys as `KEY=""`; a blank copy of it must
+		// resolve to the defaults exactly like an unset key would.
+		const saved = process.env.DUCKDB_PATH;
+		process.env.DUCKDB_PATH = "";
+		try {
+			const config = resolveConfig();
+			expect(config.structured.databasePath).toBe("./data/bi.db");
+		} finally {
+			process.env.DUCKDB_PATH = saved;
+		}
+	});
+
 	test("validates merged results (invalid override rejected)", () => {
 		expect(() => resolveConfig({ vector: { port: 0 } })).toThrow();
 	});
