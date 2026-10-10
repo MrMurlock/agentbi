@@ -1,0 +1,63 @@
+# =============================================================================
+# AgentBI's boot configuration — COPY ME BEFORE THE FIRST BOOT.
+#
+# This file is an EXAMPLE. Copy it to `apps/server/config/kpis/conf.yaml`
+# (or to whatever CONFIG_ROOT names, see apps/server/.example_env) before
+# `bun run start`: the root's own conf.yaml is gitignored (it is operator
+# content, not an artefact), and the boot guard reads it BEFORE anything is
+# created — a missing or malformed copy fails the boot naming the missing
+# section, and no directory is created.
+# =============================================================================
+
+domains:
+  # How many domains the catalogue holds. Bounds are 1..9, hard-enforced by the
+  # schema (9 is the call budget's ceiling, not a style choice).
+  #
+  # Load-bearing ONLY where Stage A actually runs: on a fresh clone the domain
+  # catalogue is already committed (apps/server/config/kpis/domains/*.yaml), so
+  # rung 1 skips and this number goes unused. It seeds the catalogue-fallback
+  # generation on a cold start (a root with neither domains nor KPIs) and under
+  # the operator cascade `bun run start -- --force-domain-gen`.
+  count: 6
+
+  # OPTIONAL: identities to seed instead of free-form proposals. If present,
+  # the list length MUST equal `count` (they validate against each other).
+  # names:
+  #   - comercial
+  #   - inventario
+  #   - rentabilidad
+
+llm:
+  # REQUIRED section — all four roles, each a { provider, model } pair.
+  # A conf naming three roles is a typo wearing a fourth's clothes, so a
+  # missing role is rejected exactly like a missing section. Model identity
+  # lives here; credentials NEVER do — keys stay in `.env`
+  # (apps/server/.example_env is the template).
+  #
+  # Providers and their keys:
+  #   zen    — the OpenCode Zen endpoint; needs OPENCODE_API_KEY. This is the
+  #            generation half's only transport (packages/kpi-generator).
+  #   google — Gemini; needs GOOGLE_API_KEY.
+  #   ollama — self-hosted; no key. Needs the compose stack (bun run infra:start).
+  #
+  # The model ids below are PLACEHOLDERS — name the models your keys can
+  # actually call. Swapping one role's provider is a conf edit, never a code
+  # change. (One exception: kpiGenerator MUST be zen — the generator package
+  # has one transport, and the schema rejects anything else.)
+  orchestrator:
+    provider: zen
+    model: <zen-model-id>
+  subagents:
+    # May differ from the orchestrator's: each domain subagent answers in its
+    # own agent loop under this conf role.
+    provider: zen
+    model: <zen-model-id>
+  kpiGenerator:
+    # zen ONLY (schema-enforced): the generator half has one transport.
+    provider: zen
+    model: <zen-model-id>
+  reportWriter:
+    # Future slice's identity, declared now so that slice changes data, not
+    # schema. Validated here exactly like the other roles.
+    provider: google
+    model: <google-model-id>

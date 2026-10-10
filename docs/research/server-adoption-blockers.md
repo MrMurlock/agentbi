@@ -579,6 +579,19 @@ exists precisely to protect that deleted consumer.
 **This surface must be rebuilt, not ported.** Its only implementation is gone, and the specification
 for the replacement is the *Next delivery* section of the story card, not this repository.
 
+> **Postscript (2026-10, agent-runtime series S2–S3, DOES NOT rewrite the measurements above):**
+> the surface **has been rebuilt**, reference-native, at `apps/server/src/agents/tools/`. Six
+> read-only tools (`list_kpis` domain-scoped, `get_kpi`, `describe_reference`, `read_reference`,
+> `operate_reference` — filter/aggregate/join/sample as one merged tool —, `describe_database`)
+> driven by `deepagents` subagents instead of the old HTTP handler shape. `get_kpi` executes the
+> KPI's certified SQL through `bindNamedParameters` — exported from `packages/data-integration`
+> together with `assertSelectStatement` as the package's two sanctioned component exports — so
+> parameter validation and injection prevention return via `src/agents/tools/kpi-parameters.ts`
+> (the deleted `ParameterSubstitution`'s guarantee). The seven-format formatter is **not** rebuilt
+> by decision: agents read `describe_reference`/`read_reference` samples and the orchestrator
+> aggregates prose. An operator invitation as a REPL (`src/agents/repl.ts`, `--ask` one-shot) is
+> the entry point until a web UI exists.
+
 ---
 
 ## 9. The size ledger, re-derived — and why it is stated rather than verifiable

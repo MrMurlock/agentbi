@@ -1,0 +1,35 @@
+# =============================================================================
+# A domain DEFINITION — FORMAT REFERENCE ONLY.
+#
+# The real catalogue is ALREADY COMMITTED at `apps/server/config/kpis/domains/`
+# (six thesis domains: abastecimiento, comercial, devoluciones, fulfillment,
+# inventario, rentabilidad). Do NOT merge this file into that directory: a
+# domain here is a compiled `SubAgent` (name, prompt, tool scope), so adding a
+# file there changes the agent layer, not just a listing.
+#
+# A real domain file is named `<id>.yaml` — this example is deliberately NOT
+# (`domain.example.yaml`), so nobody can mistake it for a live catalogue file.
+# Written by `ConfigLoader.writeDomains` on the fallback rung; hand edits are
+# hand edits.
+# =============================================================================
+
+# A readable snake_case slug, 1..64 chars: lowercase letters and digits joined
+# by single underscores (`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`) — hyphens are
+# rejected, as this file's own first draft demonstrated. It is hard-rejected
+# rather than normalized — a mangled id is an error, not a repair. The slug is
+# also the file name (`<id>.yaml`), the subagent name (`domain-<id>` the
+# orchestrator routes `task` calls by), and what a KPI references in its own
+# `domain` field.
+id: dominio_ejemplo
+
+# The name a human sees in `/domains` and in the orchestrator's domain table.
+name: Dominio de ejemplo
+
+# One line of what the domain covers — shown to the orchestrator's model in the
+# domain table, and to report readers.
+description: Un dominio de ejemplo que muestra los campos del catálogo
+
+# The primary question the domain answers: this is the subagent's
+# responsibility, and its only one — two domains owning one question is the
+# sign of a split that has not happened yet.
+responsibility: ¿Qué pregunta responde este dominio sin invadir otro?

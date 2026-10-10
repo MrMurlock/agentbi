@@ -8,7 +8,7 @@
 A vetted business metric defined declaratively in its own YAML file (id, owning domain, name, description, parameterized SQL, parameters, outputFormat, visualizationType, required provenance) and owned by exactly one subagent. A KPI is never "just a number" — it resolves to a result with value/unit/period/dimensions/comparison/breakdown plus a visualization hint. KPIs are **machine-written**: an LLM proposes, the SQL is executed against the real data, and only a proposal that returns rows is committed. The layer **arrives empty** — there is no hand-written set, and producing one is a paid generation run. _Avoid_: metric (ambiguous with raw column aggregation), indicator, query.
 
 **Subagent**:
-A domain specialist that owns a set of KPIs and answers exactly one responsibility question (e.g. inventario: "do we have too much, too little, or the wrong inventory?"). Subagents are information providers, not report types. The domain catalogue is **generated** — the identities come from `generateDomains` (Stage A) over the operational data, and the whole `config/kpis/` root is untracked output, so there are no committed domain files and the six names above are the shapes an operator gets by default, not an architecture. A KPI naming a domain the catalogue does not declare is rejected at write time. _Avoid_: category, agent (ambiguous with the orchestrator).
+A domain specialist that owns a set of KPIs and answers exactly one responsibility question (e.g. comercial: "how is the business behaving commercially?"). Subagents are information providers, not report types. The domain catalogue is **tracked, hand-authored YAML** committed at `apps/server/config/kpis/domains/*.yaml` — Stage A (`generateDomains`) is only the **fallback rung** that produces a catalogue when there is none (cold start, or an operator cascade). A KPI naming a domain the catalogue does not declare is rejected at write time. _Avoid_: category, agent (ambiguous with the orchestrator).
 
 **Report**:
 A deliverable that combines KPIs from multiple subagents according to its purpose. Three classes exist: **Executive** (fixed structure, five windows: daily/weekly/monthly/quarterly/semester), **Anomaly** (fixed structure — anomaly, impact, evidence, possible cause, recommendation — triggered by a critical KPI event), and **Analysis** (fixed contract, user-defined objective, dynamic KPI selection).
@@ -31,12 +31,13 @@ An optional caller-supplied key recorded per lineage node — the performing con
 The fixed e-commerce-style source schema (`data_example/schema.sql`, exported to `ops_db_export.xlsx`) imported into DuckDB by the server-side operational import (server composition over the package's public operations; the SQLite-dialect schema is translated, the XLSX export carries the data). Import translation strips FK constraints, so all relational knowledge must be derived from naming patterns, value-overlap evidence, and column semantics — never database FK metadata. KPI SQL runs against those durable base references.
 
 **KPI generation**:
-A **boot-time, two-stage production** of the metric layer, and the only way the layer is ever produced.
+A **boot-time, two-rung production** of the metric layer, and the way the layer's KPIs are ever produced.
 The **database is fixed**: its schema never changes and data is only ever added on top of the same
-initial dataset, so a KPI that exists and works keeps working and new data never regenerates. **Stage A**
-(`generateDomains`) proposes the domain **catalogue** and commits it whole; **Stage B** (`generateKPIs`)
-proposes the KPIs over exactly that catalogue. Both stages spend one shared `CallBudget`, and the
-domain catalogue is **generated** rather than committed, so the layer root holds no tracked artefact.
+initial dataset, so a KPI that exists and works keeps working and new data never regenerates. **Rung 1**
+(`generateDomains`, Stage A) is the **fallback** that produces the domain catalogue only when there is
+none — the committed, hand-authored catalogue at `apps/server/config/kpis/domains/*.yaml` makes it skip;
+a cascade (`--force-domain-gen`) is the operator override that regenerates it. **Rung 2** (`generateKPIs`,
+Stage B) proposes the KPIs over exactly that catalogue. Both rungs spend one shared `CallBudget`.
 `rowCount > 0` on a real read-only execution probe, plus a well-formed id (a readable slug) and a declared `domain`. It is **not** semantic correctness: DuckDB does not validate enum membership on a `VARCHAR` column, so a filter naming a value the column never takes returns 5,952 of 5,972 rows with no error and passes the bar. The bar is also only as good as the **parameters** the probe binds — an earlier run bound every date to a pre-data window and rejected 16 of 21 candidates for a reason unrelated to the model, which reads as a 19% survival rate. _Avoid_: certification (deleted, and nothing certifies anything now).
 
 **MetricResult** (design term):
@@ -44,7 +45,7 @@ The presentation structure a KPI resolves to: metric, value, unit, period, dimen
 
 ## Domain concepts
 
-- Layer separation (design rationale in `docs (deprecated)/kpi.md`): the KPI layer (one machine-written file per KPI, over a generated domain catalogue) is the **metric layer** and is written only through `ConfigLoader`; anything that would let a second writer in is a bug by construction. The catalogue is generated, so its size is the operator's `conf.yaml` `count`, bounded at 9 by the shared call budget.
+- Layer separation (design rationale in `docs (deprecated)/kpi.md`): the KPI layer (one machine-written file per KPI, over a tracked, hand-authored domain catalogue) is the **metric layer** and is written only through `ConfigLoader`; anything that would let a second writer in is a bug by construction. The catalogue's size is the operator's `conf.yaml` `count`, bounded at 9 by the shared call budget — load-bearing only where rung 1 actually runs.
 - The same KPI appears in all report classes with different roles: evidence (Anomaly), status/evolution (Executive), answer support (Analysis).
 - An anomaly is not a KPI value alone: it is value + baseline + variation + persistence + impact + segmentation.
 - A KPI's outputFormat (value, timeSeries, ranking, distribution, breakdown, comparison, matrix, table) determines its presentation, and its visualizationType (line, bar, heatmap, card, …) is configured explicitly.
@@ -71,15 +72,15 @@ The presentation structure a KPI resolves to: metric, value, unit, period, dimen
 
 ## Invariants
 
-- Every KPI's SQL is parameterized (`:param` placeholders). **Validation and safe substitution of those parameters is a deleted capability** (`ParameterSubstitution`); the invariant is currently unenforced in code and must be rebuilt with the tool surface.
+- Every KPI's SQL is parameterized (`:param` placeholders). **Parameter validation and safe substitution is rebuilt** (`src/agents/tools/kpi-parameters.ts`: a per-KPI zod bag, defaults after validation, enum membership), and on the `get_kpi` path injection prevention is structural: KPI parameter values reach the engine only as bound engine parameters through `bindNamedParameters` — the one named→positional binder, exported by `packages/data-integration` — never as SQL text. (On the `operate_reference` path the values are kernel-escaped SQL literals inlined into the derived view's SQL — `formatLiteral`, escape-safe rather than bind-safe; the kernel's own component.)
 - Every KPI in the layer is machine-written: proposed by an LLM, executed against the real data, and committed only if it returned rows. There is no hand-written set and no certifier.
 - Visualization type comes from configuration; the system never infers or recommends one at runtime.
 - Data operations return references by default; raw data is resolved only deliberately; generation access is read-only and lineage-non-recording.
 - KPIs must be computable from the operational (or ingested) schema — a proposal that cannot be executed against the data is discarded, not approximated.
-- A KPI belongs to exactly one subagent; the domain identities are **generated** by Stage A rather than fixed and committed, and the domain-to-subagent mapping is what makes a short catalogue a hard failure; reports may combine across subagents.
+- A KPI belongs to exactly one subagent; the domain identities are **tracked, hand-authored YAML** committed at `apps/server/config/kpis/domains/*.yaml` (Stage A regenerates a catalogue only on a cold start or an operator cascade), and the domain-to-subagent mapping is what makes the orchestrator's domain table and routing directory the same list; reports may combine across subagents.
 - `ConfigLoader.write` commits only after the **complete** post-commit layout validates on a staged replica, and is **last-wins** on collision. Every failure mode is monotone in the added direction, so a partial commit cannot produce a layout the reader rejects.
 - **One `ConfigLoader` per process — enforced by tests, not by convention.** The gate suite asserts one `new ConfigLoader` call site, one `publish` call site, that a second `publish` throws, and that the app contains no global test reset. `boot` publishes each instance as it constructs it and `getDataLayer()` / `getConfigLoader()` read it back, so every production call site shares one instance.
-- The metric layer is **generated once, at boot**: `main.ts` calls `boot()` at module top level, which opens the data layer, reads the layer, and — if it holds no KPIs and `generated.log` is absent — clears `domains/` and `kpis/` together and runs Stage A then Stage B. The trigger is the log's **existence**; its contents are never parsed. A **generation failure never fails the boot** — the layer is served as it stands and the log records the error, which is what makes a wrong `OPENCODE_API_KEY` permanent until `rm generated.log` or `--force-gen`.
+- The metric layer is **produced at boot by a two-rung ladder**: `main.ts` calls `boot()` at module top level. Rung 1 runs Stage A only on a cold start (the both-empty `get()` throw) or an operator cascade (`--force-domain-gen`, the pre-clear archive of both directories); the tracked catalogue makes the fallback skip. Rung 2 runs Stage B; a populated layer serves; **the trigger is the log's existence** beside an empty `kpis/` — and that state is a **hard boot failure** naming both recoveries (`--force-kpi-gen`, or `rm generated.log` after fixing the cause), not a silent serve. A Stage B failure fails the boot too; the log (`generated.log`) records the error either way, which still makes a wrong `OPENCODE_API_KEY` permanent until the named recovery. The log's contents are never parsed.
 
 ## Conventions
 
