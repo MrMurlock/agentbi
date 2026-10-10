@@ -1,5 +1,20 @@
 # The root's global seed: what the generator is pointed at, not part of the layer.
-# The minimum shape is a single number. `names` may seed the identities and is
-# absent here on purpose, so the fixture proves the key is genuinely optional.
+# The minimum shape is the domain seed plus the REQUIRED `llm` section: model
+# identities for every role the boots and agents need, each with a provider. A
+# fresh clone must author this file (it is gitignored); a seed without the
+# section fails the read loudly, before anything downstream can run.
 domains:
   count: 6
+llm:
+  orchestrator:
+    provider: zen
+    model: mimo-v2.5
+  subagents:
+    provider: zen
+    model: mimo-v2.5
+  kpiGenerator:
+    provider: zen
+    model: mimo-v2.5
+  reportWriter:
+    provider: zen
+    model: mimo-v2.5

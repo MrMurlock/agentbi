@@ -18,7 +18,7 @@ import { z } from "zod";
  * It describes the *format*, not any particular configuration's content, which
  * is why it is a package constant rather than a field on `Config`.
  */
-export const CONFIG_FORMAT_VERSION = "1.0.0";
+export const CONFIG_FORMAT_VERSION = "1.1.0";
 
 /**
  * Supported visualization types for KPIs
@@ -235,6 +235,28 @@ const KPIProvenanceSchema = z.object({
 });
 
 /**
+ * The LLM providers a role may be routed to. The metric layer's own generator
+ * reads only the first of them; the other two exist so a future agent slice can
+ * re-route a role with one conf edit rather than a schema change.
+ */
+export const LLM_PROVIDERS = ["zen", "google", "ollama"] as const;
+export type LlmProvider = (typeof LLM_PROVIDERS)[number];
+
+/**
+ * One role's model identity: where the model lives and what it is called.
+ *
+ * Model identity is deliberately **the only thing that name carries**. The API
+ * key stays in the environment — a key inside a tracked-or-seeded config file
+ * would be a secret in a place configuration management looks at — so a valid
+ * role names a provider this package never contacts.
+ */
+export const LlmRoleSchema = z.object({
+	provider: z.enum(LLM_PROVIDERS),
+	model: z.string().min(1),
+});
+export type LlmRole = z.infer<typeof LlmRoleSchema>;
+
+/**
  * The canonical KPI schema: one shape for every KPI file on disk and for every
  * candidate a generator proposes, so the two can never disagree.
  */
@@ -279,20 +301,24 @@ export const DomainDefinitionSchema = z.object({
 });
 
 /**
- * The root's global configuration, from `conf.yaml` — the seed the generator is
- * pointed at, not part of the generated layer.
+ * The root's global configuration, from `conf.yaml` — what boot and the roles
+ * the process serves are pointed at, not part of the generated layer.
  *
- * Exactly two knobs, and that is a boundary rather than an omission. **The LLM
- * model and the chat language stay in the environment**: `.env` already owns
- * them, so a key here would be a second source of truth for one setting, and two
- * sources of truth for a model is a bill paid twice. There is also no format
- * version, because `CONFIG_FORMAT_VERSION` describes the *layer* and this file is
- * a seed — a version here would be a second format version.
+ * The seed knob is `domains.count`, bounded at both ends. The upper bound is not
+ * a style choice: one proposal cannot satisfy a hundred domains, and a catalogue
+ * shorter than the count leaves fixed subagents with no metrics while still
+ * reading as success. The ceiling's cost is stated by the caller, which knows
+ * the call budget.
  *
- * `count` is bounded at both ends. The upper bound is not a style choice: one
- * proposal cannot satisfy a hundred domains, and a catalogue shorter than the
- * count leaves fixed subagents with no metrics while still reading as success.
- * The ceiling's cost is stated by the caller, which knows the call budget.
+ * **`llm` is REQUIRED, and it is fail-loud at read time rather than defaulted.**
+ * Every role the process may speak with is declared here — orchestrator,
+ * subagents, kpiGenerator, reportWriter — and a conf naming three roles is a
+ * typo wearing a fourth's clothes, so a missing role is rejected exactly like a
+ * missing section. **The file itself stays optional**: `getConf()` on a root
+ * without `conf.yaml` returns `null`, and the *caller* reads that as a missing
+ * configuration; the schema is never reached for a file that does not exist. The
+ * keys stay in the environment, as before — this section names models, not
+ * credentials.
  *
  * The **type** is exported (`ConfDefinition`) because a caller needs to name the seed; the **schema**
  * is exported too, so that a generator can validate a *proposed* seed on every retry round against the
@@ -304,5 +330,18 @@ export const ConfDefinitionSchema = z.object({
 		count: z.number().int().min(1).max(9),
 		names: z.array(z.string().min(1)).optional(),
 	}),
+	llm: z
+		.object({
+			orchestrator: LlmRoleSchema,
+			subagents: LlmRoleSchema,
+			/** zen only: the generator has one transport (packages/kpi-generator/src/llm.ts). */
+			kpiGenerator: LlmRoleSchema,
+			/** Declared now so the future report slice changes data, not schema. */
+			reportWriter: LlmRoleSchema,
+		})
+		.refine((llm) => llm.kpiGenerator.provider === "zen", {
+			message:
+				'llm.kpiGenerator.provider must be "zen": the generator has one transport (packages/kpi-generator/src/llm.ts)',
+		}),
 });
 export type ConfDefinition = z.infer<typeof ConfDefinitionSchema>;

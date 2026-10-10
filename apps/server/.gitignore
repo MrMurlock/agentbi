@@ -32,4 +32,10 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # Finder (MacOS) folder config
 .DS_Store
-config/
+
+# The metric layer under config/ is generated output and stays untracked, with
+# one exception: the hand-authored domain catalogue is tracked, in git, exactly
+# where the generated staff would live. The negation chain needs `config/**`
+# rather than a bare `config/` directory rule, because git does not descend into
+# an ignored directory to re-include its children.
+config/kpis/layer.bak

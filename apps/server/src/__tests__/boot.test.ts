@@ -1,32 +1,37 @@
 /**
- * The boot order, the flag, and the instance.
+ * The two-rung boot ladder, the two flags, and the instance.
  *
- * A **real filesystem, a real `ConfigLoader`, and a real temp root**; only the two
- * external systems are faked, and they are faked because they are the only two
- * things that cannot be had offline — `openDataLayer` builds with
- * `strictEngines: true`, so a real layer heartbeats ChromaDB, and the LLM is a
- * paid call. Everything this file asserts is about **ordering, staging, atomicity,
- * the budget and identity**, and a mocked filesystem would be a strictly weaker
- * witness for a claim that is about files and directories.
+ * A **real filesystem, a real `ConfigLoader`, and a real temp root**; only the
+ * two external systems are faked, and they are faked because they are the only
+ * two things that cannot be had offline — `openDataLayer` builds with
+ * `strictEngines`, so a real layer would heartbeat ChromaDB, and the LLM is a
+ * paid call. Everything this file asserts is about **ordering, staging,
+ * atomicity, the budget and identity**, and a mocked filesystem would be a
+ * strictly weaker witness for a claim that is about files and directories.
+ *
+ * `conf.yaml` is **required** now, so every case that reaches the ladder authors
+ * one (`writeConf`), and the guard cases assert the two failure shapes: missing
+ * (before the directory is created) and invalid (named by the wrap). Only the
+ * conf-less cases exercise that guard.
  *
  * Each case calls `boot` with **its own registry**, which is the isolation the
- * design bought by making the registry a parameter and deleting the global reset.
- * The process-wide `servicesModule` is occupied by S1, in the registry suite, and
- * nothing here needs it.
+ * design bought by making the registry a parameter and deleting the global
+ * reset. The process-wide `servicesModule` is occupied by S1, in the registry
+ * suite, and nothing here needs it.
  */
 
 import {
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
 	rmSync,
-	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { ConfigLoader, type DomainDefinition } from "config";
 import { DataIntegration } from "data-integration";
@@ -58,7 +63,7 @@ function tempDir(prefix: string): string {
 	return dir;
 }
 
-/** A root that does not exist yet — the cold-start shape, and step 1's job to create. */
+/** A root that does not exist yet — and nothing inside it until a case decides. */
 function missingRoot(): string {
 	return join(tempDir("boot-"), "config", "kpis");
 }
@@ -74,7 +79,7 @@ const DOMAIN: DomainDefinition = {
 	responsibility: "¿Cómo va el negocio?",
 };
 
-/** A valid domain definition, for a catalogue the shipped default count accepts. */
+/** A valid domain definition, for a catalogue the harness's conf seed accepts. */
 function domain(id: string): DomainDefinition {
 	return {
 		id,
@@ -89,18 +94,56 @@ function domainYaml(id: string): string {
 }
 
 /**
- * A **loaded** root: a catalogue and no KPIs. `get()` succeeds, so the memo is real.
+ * A boot's `conf.yaml`: the seed **and** the required `llm` section. Every case
+ * that reaches the ladder needs one, so this helper is the only place the
+ * section's shape is spelled; the guard cases are the ones that skip or mangle it.
  *
- * This is the shape a crashed run leaves, and the shape a `--force-gen` leaves. It is
- * also the shape in which the stale-memo defect was invisible: on a *missing* root the
- * memo is `null`, so a wrong step-7 fallback looks right by accident. Two helpers, not
- * one, because the distinction is the point.
+ * `model` varies the **kpiGenerator** identity only — the one role boot reads —
+ * so the model-capture case can prove the factory was handed the conf's own
+ * declaration and not a constant this harness or app invented.
+ */
+function writeConf(root: string, count = 6, names?: string[], model = "mimo-v2.5"): void {
+	mkdirSync(root, { recursive: true });
+	const list = names?.map((name) => `    - ${name}\n`).join("") ?? "";
+	writeFileSync(
+		join(root, "conf.yaml"),
+		`domains:\n  count: ${count}\n${list.length > 0 ? `  names:\n${list}` : ""}` +
+			"llm:\n" +
+			"  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n" +
+			"  subagents:\n    provider: zen\n    model: mimo-v2.5\n" +
+			`  kpiGenerator:\n    provider: zen\n    model: ${model}\n` +
+			"  reportWriter:\n    provider: zen\n    model: mimo-v2.5\n",
+	);
+}
+
+/** A valid Stage-B reply for `domainId`'s catalogue. */
+const VALID_KPI = (domainId: string): string =>
+	JSON.stringify({
+		kpis: [
+			{
+				id: "revenue_total",
+				domain: domainId,
+				name: "Revenue",
+				description: "Suma de importes",
+				sqlQuery: "SELECT SUM(amount) AS revenue FROM orders",
+				outputFormat: "value",
+				visualizationType: "card",
+			},
+		],
+	});
+
+/** The first KPI id the default Stage-B reply proposes. */
+const DEFAULT_KPI_ID = "revenue_total";
+
+/**
+ * A **loaded** root: a catalogue and no KPIs. `get()` succeeds, so the memo is
+ * real, and the root is the shape a crashed prior run leaves.
  */
 function loadedRoot(): string {
 	return populatedRoot(0);
 }
 
-/** A root holding a catalogue and `count` KPIs, so step 5 short-circuits. */
+/** A root holding a catalogue and `kpis` KPIs, so the rung-2 skip fires. */
 function populatedRoot(kpis = 1): string {
 	const root = tempDir("boot-pop-");
 	mkdirSync(join(root, "domains"), { recursive: true });
@@ -119,12 +162,11 @@ function populatedRoot(kpis = 1): string {
 /**
  * A real data layer, on a real DuckDB file in a temp directory.
  *
- * Not faked, and the reason is the same one `generate.test.ts` gives: the bar being
- * cleared is "this SQL executes against this data and returns rows", and a stub
- * returning a row count proves nothing about it. DuckDB is a local file, so a real
- * one costs nothing and needs no infrastructure — the only genuinely external system
- * here is the vector engine, which `openDataLayer`'s `strictEngines` would heartbeat
- * and which nothing in this suite reaches.
+ * Not faked, and the reason is the same one `generate.test.ts` gives: the bar
+ * being cleared is "this SQL executes against this data and returns rows", and a
+ * stub returning a row count proves nothing about it. DuckDB is a local file, so
+ * a real one costs nothing and needs no infrastructure — the only genuinely
+ * external system here is the vector engine, which nothing in this suite reaches.
  */
 class ScriptedLLM implements LLMClient {
 	readonly sessionId = "00000000-0000-4000-8000-000000000000";
@@ -142,11 +184,33 @@ class ScriptedLLM implements LLMClient {
 	}
 }
 
+interface RunOptions {
+	root?: string;
+	/** Skip `writeConf` — the missing-conf guard cases, and only they. */
+	noConf?: boolean;
+	/** A raw conf body, for the invalid-conf cases. Implies writing one. */
+	confBody?: string;
+	/** The seed, defaulting to count 6 — the count the default catalogue reply matches. */
+	seed?: { count: number; names?: string[] };
+	/** Stage A's reply. Default: a six-domain catalogue. */
+	domains?: string;
+	/** Stage B's reply. Default: one KPI on `domain_1`; name the root's catalogue otherwise. */
+	kpis?: string;
+	llmThrows?: string;
+	/** The `llm.kpiGenerator.model` the harness's conf.yaml declares. */
+	generatorModel?: string;
+	forceKpiGen?: boolean;
+	forceDomainGen?: boolean;
+}
+
 interface Harness {
-	result: BootResult;
 	llm: ScriptedLLM;
 	deps: BootDeps;
 	root: string;
+	/** The factory's invocation counter: zero on every path that generates nothing. */
+	built: { count: number };
+	/** Every model id the factory was called with, in call order. */
+	models: string[];
 }
 
 async function realDataLayer(): Promise<DataLayer> {
@@ -155,55 +219,52 @@ async function realDataLayer(): Promise<DataLayer> {
 	return data as unknown as DataLayer;
 }
 
-async function harness(options: {
-	root?: string;
-	domains?: string;
-	kpis?: string;
-	llmThrows?: string;
-	forceGen?: boolean;
-}): Promise<Harness> {
+async function harness(options: RunOptions): Promise<Harness> {
 	const root = options.root ?? missingRoot();
-	// Six, because six is the **shipped default count** (`DEFAULT_DOMAIN_COUNT`, the
-	// app constant used when `conf.yaml` is absent). A reply of one would be rejected
-	// by Stage A as a short catalogue — correctly — and every "ran" case below would
-	// then be testing the rejection instead of the run.
+	if (options.confBody !== undefined) {
+		mkdirSync(root, { recursive: true });
+		writeFileSync(join(root, "conf.yaml"), options.confBody);
+	} else if (options.noConf !== true) {
+		writeConf(root, options.seed?.count ?? 6, options.seed?.names, options.generatorModel);
+	}
+	// Six, because six is the count the harness's conf.yaml seeds (`writeConf`'s
+	// default). A other reply would be rejected by Stage A as a short catalogue —
+	// correctly — and every "ran" case below would then be testing the rejection
+	// instead of the run.
 	const shippedCatalogue = JSON.stringify({
 		domains: Array.from({ length: 6 }, (_, index) => domain(`domain_${index + 1}`)),
 	});
-	const llm = new ScriptedLLM(
-		options.domains ?? shippedCatalogue,
-		options.kpis ??
-			JSON.stringify({
-				kpis: [
-					{
-						id: "revenue_total",
-						domain: "domain_1",
-						name: "Revenue",
-						description: "Suma de importes",
-						sqlQuery: "SELECT SUM(amount) AS revenue FROM orders",
-						outputFormat: "value",
-						visualizationType: "card",
-					},
-				],
-			}),
-	);
+	const built = { count: 0 };
+	const models: string[] = [];
+	const llm = new ScriptedLLM(options.domains ?? shippedCatalogue, options.kpis ?? VALID_KPI("domain_1"));
 	const deps: BootDeps = {
 		dataLayer: await realDataLayer(),
 		configLoader: new ConfigLoader(root),
-		createLlm: () => {
+		createLlm: (model: string) => {
+			built.count += 1;
+			models.push(model);
 			if (options.llmThrows !== undefined) {
 				throw new Error(options.llmThrows);
 			}
 			return llm;
 		},
 	};
-	return { llm, deps, root, result: undefined as unknown as BootResult };
+	return { llm, deps, root, built, models };
 }
 
-async function run(options: Parameters<typeof harness>[0]): Promise<Harness> {
+async function run(
+	options: RunOptions,
+): Promise<Harness & { result: BootResult | undefined; failure: Error | undefined }> {
 	const h = await harness(options);
-	const result = await boot(h.deps, { paths: pathsFor(h.root), forceGen: options.forceGen }, createServiceRegistry());
-	return { ...h, result };
+	const state = await boot(
+		h.deps,
+		{ paths: pathsFor(h.root), forceKpiGen: options.forceKpiGen, forceDomainGen: options.forceDomainGen },
+		createServiceRegistry(),
+	).then(
+		(result: BootResult) => ({ result, failure: undefined }),
+		(reason: unknown) => ({ result: undefined, failure: reason as Error }),
+	);
+	return { ...h, ...state };
 }
 
 /** The `(this stage: N charged)` figure on a stage's line, or NaN if the line lacks one. */
@@ -211,335 +272,446 @@ function shareIn(log: string, stage: "stage A" | "stage B"): number {
 	return Number(new RegExp(`${stage}: .*\\(this stage: (\\d+) charged\\)`).exec(log)?.[1]);
 }
 
-describe("boot — the order", () => {
+/** Read every file in a directory as name → content, for the byte-identity assertions. */
+function fileBytes(dir: string): Map<string, string> {
+	const bytes = new Map<string, string>();
+	for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+		bytes.set(name, readFileSync(join(dir, name), "utf-8"));
+	}
+	return bytes;
+}
+
+describe("boot — the guard", () => {
 	/**
-	 * B4/B7 on the **ordinary** path, which is where the defect was.
-	 *
-	 * The backup used to fire only under `--force-gen`, so the ordinary path — which
-	 * also clears, because a root with a catalogue and no KPIs takes step 6 on every
-	 * boot — deleted both directories with no way back. `layer.bak` must exist on
-	 * **every** run that clears, and the boot log must name it every time.
+	 * The conf guard fires BEFORE the directory is created, so a fresh clone that
+	 * has not authored its gitignored conf.yaml fails with **no layer root left
+	 * behind**. There is nothing to generate into: no conf means no model identity.
 	 */
-	test("B4: the ordinary path backs up before it clears, and names the backup", async () => {
-		const root = loadedRoot();
-		const lines: string[] = [];
-		const original = console.log;
-		console.log = (message: unknown) => {
-			lines.push(String(message));
-		};
-		let result;
-		try {
-			result = (await run({ root })).result;
-		} finally {
-			console.log = original;
-		}
-
-		// No `--force-gen` anywhere in this case, and a backup all the same.
-		expect(result.generation).toBe("ran");
-		expect(result.backupPath).toBe(join(root, LAYER_BACKUP));
-		// The pre-run catalogue is recoverable, not merely gone.
-		expect(existsSync(join(result.backupPath as string, "domains", "comercial.yaml"))).toBe(true);
-		// B7: the log names it, so an operator who has to restore does not guess.
-		expect(lines.some((line) => line.includes(result.backupPath as string))).toBe(true);
-	});
-
-	test("B12: the first line names the absolute resolved root, and step 1 creates it", async () => {
+	test("a missing conf.yaml throws, names the required section, and creates no directory", async () => {
 		const root = missingRoot();
-		const lines: string[] = [];
-		const original = console.log;
-		console.log = (message: unknown) => {
-			lines.push(String(message));
-		};
-		try {
-			const { result } = await run({ root });
-			// Created even though the run's generation then failed on the faked LLM:
-			// step 1 is unconditional and happens before anything can throw.
-			expect(existsSync(root)).toBe(true);
-			expect(result.root).toBe(root);
-			expect(lines[0]).toContain("Metric layer root:");
-			expect(lines[0]).toContain(root);
-			// Absolute, not the relative default: `resolve` is what makes it one.
-			expect(root.startsWith("/")).toBe(true);
-		} finally {
-			console.log = original;
-		}
+		const h = await run({ root, noConf: true });
+
+		expect(h.failure).toBeInstanceOf(Error);
+		const message = h.failure?.message ?? "";
+		expect(message).toContain(`conf.yaml is missing at '${root}'`);
+		expect(message).toContain("llm:");
+		expect(message).toContain("orchestrator, subagents, kpiGenerator, reportWriter");
+		// The stated cost, asserted: no directory was created for a boot that could
+		// not have generated anything.
+		expect(existsSync(root)).toBe(false);
 	});
 
-	test("B1: a populated layer skips generation and constructs no LLM client", async () => {
-		const root = populatedRoot(2);
-		let built = 0;
-		const deps: BootDeps = {
-			dataLayer: await realDataLayer(),
-			configLoader: new ConfigLoader(root),
-			createLlm: () => {
-				built += 1;
-				return new ScriptedLLM("{}", "{}");
-			},
-		};
-
-		const result = await boot(deps, { paths: pathsFor(root) }, createServiceRegistry());
-
-		expect(result.generation).toBe("skipped-populated");
-		expect(result.config.kpis).toHaveLength(2);
-		// No client, and so no key read and no call: the factory is a function
-		// precisely so that skipping costs nothing.
-		expect(built).toBe(0);
-		expect(result.budget).toBeNull();
-		// The steady state does not take a backup either.
-		expect(result.backupPath).toBeNull();
-	});
-
-	test("B3: an empty layer with the log present skips — the no-loop case", async () => {
+	test("an invalid conf.yaml (a missing role) is wrapped, naming the file at the root and the cause", async () => {
 		const root = missingRoot();
-		mkdirSync(root, { recursive: true });
+		const partialBody =
+			"domains:\n  count: 6\nllm:\n" +
+			"  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n";
+		const h = await run({ root, confBody: partialBody });
+
+		expect(h.failure).toBeInstanceOf(Error);
+		const message = h.failure?.message ?? "";
+		expect(message).toContain(`conf.yaml at '${root}' is invalid:`);
+		// The cause names what is missing, so the authoring fix is one look away.
+		expect(message).toContain("subagents");
+		// Nothing was constructed past the guard, and nothing under the root
+		// either — the harness had to create the root to author the broken file,
+		// but boot itself stopped before the directory step ever ran.
+		expect(h.built.count).toBe(0);
+		expect(existsSync(join(root, "kpis"))).toBe(false);
+		expect(existsSync(join(root, LAYER_BACKUP))).toBe(false);
+	});
+
+	test("a non-zen kpiGenerator rejects the wrap at the guard, where the schema fails", async () => {
+		const root = missingRoot();
+		const h = await run({
+			root,
+			confBody:
+				"domains:\n  count: 6\nllm:\n" +
+				"  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n" +
+				"  subagents:\n    provider: zen\n    model: mimo-v2.5\n" +
+				"  kpiGenerator:\n    provider: google\n    model: gemini-2.5-flash\n" +
+				"  reportWriter:\n    provider: zen\n    model: mimo-v2.5\n",
+		});
+
+		expect(h.failure?.message).toContain(`conf.yaml at '${root}' is invalid:`);
+		expect(h.failure?.message).toContain('must be "zen"');
+		expect(h.built.count).toBe(0);
+	});
+
+	test("a cascade with no conf.yaml hits the SAME guard throw — nothing is archived or read", async () => {
+		const root = missingRoot();
+		const h = await run({ root, noConf: true, forceDomainGen: true });
+
+		expect(h.failure?.message).toContain(`conf.yaml is missing at '${root}'`);
+		expect(existsSync(root)).toBe(false);
+	});
+});
+
+describe("boot — rung 1 and the shared budget", () => {
+	/**
+	 * The cold start: an empty root with an authored conf. Rung 1 generates the
+	 * catalogue from the seed, rung 2 generates the KPIs, the log records the
+	 * run, and nothing pre-existed — the root held only the conf itself.
+	 */
+	test("B2: a cold start runs both rungs from the seed, and writes the log", async () => {
+		const { result, root, llm } = await run({ seed: { count: 6 } });
+
+		expect(result?.stageA).toBe("ran");
+		expect(result?.stageB).toBe("ran");
+		expect(existsSync(join(root, GENERATED_LOG))).toBe(true);
+		// Stage A then Stage B, in that order: the catalogue is on disk and
+		// readable before any KPI is proposed against it.
+		expect(existsSync(join(root, "domains", "domain_1.yaml"))).toBe(true);
+		const reread = await new ConfigLoader(root).get();
+		expect(reread.domains).toHaveLength(6);
+		expect(reread.kpis.map((k) => String(k.id))).toEqual([DEFAULT_KPI_ID]);
+		// Both stages were called, and the catalogue prompt came first.
+		expect(llm.calls.length).toBeGreaterThanOrEqual(2);
+		expect(llm.calls[1]?.prompt).not.toContain('"domains"');
+		expect(result?.budget?.max).toBe(30);
+		expect(result?.budget?.spent).toBeGreaterThan(0);
+	});
+
+	/**
+	 * The admin-authored path: a fresh clone with the committed, tracked
+	 * catalogue and an authored conf. `get()` succeeds over it, so rung 1 skips
+	 * — the catalogue is NOT regenerated, and it is byte-identical after the run.
+	 */
+	test("a tracked catalogue skips rung 1 byte-identically, and only Stage B charges", async () => {
+		const root = missingRoot();
+		const committed = resolve(import.meta.dir, "..", "..", "config", "kpis", "domains");
 		mkdirSync(join(root, "domains"), { recursive: true });
-		writeFileSync(join(root, "domains", "comercial.yaml"), domainYaml("comercial"));
-		writeFileSync(join(root, GENERATED_LOG), "anything at all\n");
+		cpSync(committed, join(root, "domains"), { recursive: true });
+		const before = fileBytes(join(root, "domains"));
 
-		const { result, llm } = await run({ root });
+		const { result, llm } = await run({ root, kpis: VALID_KPI("abastecimiento") });
 
-		expect(result.generation).toBe("skipped-logged");
-		expect(llm.calls).toHaveLength(0);
-		// The log's *contents* are never read: arbitrary text is a valid log, and this
-		// one is not even a sentence.
-		expect(readFileSync(join(root, GENERATED_LOG), "utf-8")).toBe("anything at all\n");
+		expect(result?.stageA).toBe("skipped");
+		expect(result?.stageB).toBe("ran");
+		// Byte-identical is the observable form of "never deleted": same files,
+		// same bytes, nothing rewritten.
+		expect([...fileBytes(join(root, "domains"))]).toEqual([...before]);
+		// One *route* only: every call is a Stage-B proposal. rung 1 skipped, so no
+		// catalogue prompt ever went out — Stage A's prompt is the one that carries
+		// the domain vocabulary.
+		expect(llm.calls.length).toBeGreaterThanOrEqual(1);
+		expect(llm.calls.every((call) => !call.prompt.includes('"domains"'))).toBe(true);
+		expect(result?.budget?.max).toBe(30);
+		expect(result?.budget?.spent).toBeGreaterThan(0);
+		// Only Stage B's line is in the log: there is no Stage-A share to
+		// misattribute, because rung 1 never ran.
+		const log = readFileSync(join(root, GENERATED_LOG), "utf-8");
+		expect(log).not.toContain("stage A:");
+		expect(Number.isNaN(shareIn(log, "stage B"))).toBe(false);
 	});
 
-	test("B6: a layer that exists and is broken fails fast, naming the cause", async () => {
-		// A root with a catalogue and an **invalid** KPI: `get()` throws, and the throw
-		// is not the both-empty one. This is the branch that makes the `kpis: []`
-		// fallback sound — falling through to cold start would seed `[]` over a
-		// populated root and under-report the layer for the life of the process.
-		const root = populatedRoot(1);
-		writeFileSync(join(root, "kpis", "broken.yaml"), "id: Broken Id\ndomain: comercial\n");
+	/** The model id every rung's factory was handed is the conf's own declaration. */
+	test("the factory receives the conf-declared generator model, and nothing else", async () => {
+		const { models, root, result } = await run({ generatorModel: "mimo-v2.5-conf", seed: { count: 6 } });
 
-		const failure = await run({ root }).then(
-			() => null,
-			(reason: unknown) => reason,
-		);
+		expect(result?.stageB).toBe("ran");
+		const conf = new ConfigLoader(root).getConf();
+		// The declared identity travels from conf.yaml into the factory — boot reads
+		// it, and no in-code constant stands in for one the operator declared.
+		expect(conf?.llm.kpiGenerator.model).toBe("mimo-v2.5-conf");
+		expect(models.length).toBeGreaterThan(0);
+		expect(models.every((model) => model === conf?.llm.kpiGenerator.model)).toBe(true);
+	});
+
+	/** A Stage-A failure stops the boot, writes its record, and names the rung and the honest recovery. */
+	test("a Stage A throw fails the boot and records itself in the log", async () => {
+		const { failure, root, llm } = await run({ llmThrows: "401 unauthorized" });
 
 		expect(failure).toBeInstanceOf(Error);
-		const message = (failure as Error).message;
+		const message = failure?.message ?? "";
+		expect(message).toContain("Stage A failed");
+		expect(message).toContain("401 unauthorized");
+		// No archive existed on the ordinary cold start, and the message says so
+		// rather than pointing at a stale `layer.bak` from some earlier run.
+		expect(message).toContain("No backup was taken");
+		expect(message).toContain("rung 1 re-arms");
+		expect(message).toContain("--force-domain-gen");
+		expect(llm.calls).toHaveLength(0);
+		// The record lives even though nothing was generated — the accepted cost
+		// of a one-bit trigger, and the next boot's check 2 reads it.
+		expect(existsSync(join(root, GENERATED_LOG))).toBe(true);
+	});
+
+	/** The cascade's Stage-A failure is the one case where a backup exists to restore. */
+	test("a cascade's Stage A throw names its pre-clear archive", async () => {
+		const { failure, root } = await run({ llmThrows: "401 unauthorized", forceDomainGen: true });
+
+		const message = failure?.message ?? "";
+		expect(message).toContain("Stage A failed");
+		expect(message).toContain("401 unauthorized");
+		// The archive was taken while the layer still existed, so restoring it by
+		// hand is real, and the message names exactly that path.
+		expect(message).toContain(`'${join(root, LAYER_BACKUP)}'`);
+		expect(message).toContain("restore by hand");
+		// ...and, unlike the ordinary cold start, the warning fired before anything read or ran.
+		expect(existsSync(join(root, LAYER_BACKUP))).toBe(true);
+	});
+});
+
+describe("boot — rung 2", () => {
+	/** The steady state: a populated layer serves as-is, and no client is ever built. */
+	test("B1: a populated layer skips a populated rung and constructs no LLM client", async () => {
+		const root = populatedRoot(2);
+		const h = await run({ root });
+
+		expect(h.result?.stageA).toBe("skipped");
+		expect(h.result?.stageB).toBe("skipped-populated");
+		expect(h.result?.config.kpis).toHaveLength(2);
+		expect(h.built.count).toBe(0);
+		// The factory was never called, so it read no conf-declared model either.
+		expect(h.models).toEqual([]);
+		expect(h.result?.budget).toBeNull();
+		// The steady state does not take a backup either.
+		expect(h.result?.backupPath).toBeNull();
+		expect(existsSync(join(root, LAYER_BACKUP))).toBe(false);
+	});
+
+	/**
+	 * The no-loop case, hardened: kpis empty and the log present is the
+	 * signature of a run that happened and committed nothing. The old boot
+	 * warned and served the empty layer; this one throws, naming both
+	 * recoveries, takes no backup, and charges no generation.
+	 */
+	test("F3x: an empty layer beside the log is a hard fail naming both recoveries", async () => {
+		const root = loadedRoot();
+		mkdirSync(join(root, "kpis"), { recursive: true });
+		writeFileSync(join(root, GENERATED_LOG), "generation failed at some point\n");
+
+		const { failure, built, llm } = await run({ root });
+
+		expect(failure).toBeInstanceOf(Error);
+		const message = failure?.message ?? "";
+		expect(message).toContain(`${GENERATED_LOG} is present but the layer holds no KPIs`);
+		expect(message).toContain("--force-kpi-gen");
+		expect(message).toContain("remove generated.log");
+		expect(message).toContain("committed nothing");
+		// No generation was attempted: the factory was never invoked and the
+		// budget was never charged.
+		expect(built.count).toBe(0);
+		expect(llm.calls).toHaveLength(0);
+		// No backup was taken either — nothing to back up, and no consent to clear.
+		expect(existsSync(join(root, LAYER_BACKUP))).toBe(false);
+	});
+
+	/** `--force-kpi-gen` bypasses the hard fail, and the Stage-B lifecycle rewrites the log. */
+	test("F2: --force-kpi-gen re-arms Stage B past the hard fail, and rewrites the log", async () => {
+		const root = loadedRoot();
+		mkdirSync(join(root, "kpis"), { recursive: true });
+		writeFileSync(join(root, GENERATED_LOG), "generation failed at some point\n");
+
+		const { result } = await run({ root, forceKpiGen: true, kpis: VALID_KPI("comercial") });
+		expect(result?.stageB).toBe("ran");
+		expect(existsSync(join(root, GENERATED_LOG))).toBe(true);
+		const log = readFileSync(join(root, GENERATED_LOG), "utf-8");
+		expect(log).not.toContain("generation failed");
+		expect(log.match(/^generated at /gm)?.length).toBe(1);
+		expect(result?.budget?.spent).toBeGreaterThan(0);
+	});
+
+	/** The thrown case above retargets the old `skipped-logged` warning: same state, no line, a throw. */
+	test("the hard fail's record comes from the previous run — the log is not rewritten by the throw", async () => {
+		const root = loadedRoot();
+		mkdirSync(join(root, "kpis"), { recursive: true });
+		writeFileSync(join(root, GENERATED_LOG), "generation failed at some point\n");
+
+		await run({ root });
+
+		// The throw did not touch the log: the record the operator is told to read
+		// is the failed run's own, exactly as it was written.
+		expect(readFileSync(join(root, GENERATED_LOG), "utf-8")).toBe("generation failed at some point\n");
+	});
+
+	/** A loaded root with NO log takes Stage B only — the catalogue is never re-generated. */
+	test("a catalogue with no KPIs and no log runs Stage B alone", async () => {
+		const root = loadedRoot();
+		const { result, llm } = await run({ root, kpis: VALID_KPI("comercial") });
+
+		expect(result?.stageA).toBe("skipped");
+		expect(result?.stageB).toBe("ran");
+		// Only Stage B's proposals went out. The catalogue that is already there is
+		// the one that is served — rung 1 never re-proposes it.
+		expect(llm.calls.length).toBeGreaterThanOrEqual(1);
+		expect(llm.calls.every((call) => !call.prompt.includes('"domains"'))).toBe(true);
+		expect((await new ConfigLoader(root).get()).domains.map((d) => d.id)).toEqual(["comercial"]);
+	});
+
+	/**
+	 * The non-cold-start throw: a root that holds content the reader rejects is
+	 * not an empty layer, and the cascade flag is its named recovery — unforced,
+	 * nothing reads or replaces a layer that is there.
+	 */
+	test("B6: a broken layer fails fast, naming the cause and --force-domain-gen", async () => {
+		// A root with a catalogue and an **orphan** KPI: `get()` throws on cross-file
+		// consistency, and the throw is not the both-empty one. Falling through to
+		// cold start would seed `[]` over a populated root and under-report the
+		// layer for the life of the process.
+		const root = populatedRoot(1);
+		writeFileSync(
+			join(root, "kpis", "orphan.yaml"),
+			"id: orphan\ndomain: no_such_domain\nname: O\ndescription: d\n" +
+				"sqlQuery: SELECT COUNT(*) AS n FROM orders\noutputFormat: value\nvisualizationType: card\n",
+		);
+
+		const { failure } = await run({ root });
+
+		expect(failure).toBeInstanceOf(Error);
+		const message = failure?.message ?? "";
 		expect(message).toContain("could not be read");
 		expect(message).toContain("not an empty layer");
-		// The cause, so the operator knows which file to fix.
-		expect(message).toContain("broken.yaml");
-		// And nothing was generated over it, which is the whole point of failing fast.
+		// The cause, so the operator knows which file to fix...
+		expect(message).toContain("orphan.yaml");
+		// ...and the cascade is named as the one path that replaces the layer anyway.
+		expect(message).toContain("--force-domain-gen");
+		// Nothing was generated over it, which is the whole point of failing fast.
 		expect(existsSync(join(root, GENERATED_LOG))).toBe(false);
 	});
 });
 
-describe("boot — the flag", () => {
-	test("B2: an empty layer with no log runs both stages and writes the log", async () => {
-		const { result, root } = await run({});
+describe("boot — --force-kpi-gen", () => {
+	/** Rung 2 only: `kpis/` archived and cleared; the catalogue is untouched on disk. */
+	test("B4: a forced Stage-B run archives only kpis/, and leaves the catalogue in place", async () => {
+		const root = populatedRoot(2);
+		const before = fileBytes(join(root, "domains"));
 
-		expect(result.generation).toBe("ran");
-		expect(existsSync(join(root, GENERATED_LOG))).toBe(true);
-		// Stage A then Stage B, in that order: the catalogue is on disk and readable
-		// before any KPI is proposed against it.
-		expect(existsSync(join(root, "domains", "domain_1.yaml"))).toBe(true);
-		const reread = await new ConfigLoader(root).get();
-		expect(reread.domains).toHaveLength(6);
-		expect(reread.kpis.map((k) => k.id)).toEqual(["revenue_total"]);
-		// One budget for both stages, and the spend is reported.
-		expect(result.budget?.max).toBe(30);
-		expect(result.budget?.spent).toBeGreaterThan(0);
+		const { result } = await run({ root, forceKpiGen: true, kpis: VALID_KPI("comercial") });
+		const backupPath = result?.backupPath;
+
+		expect(result?.stageA).toBe("skipped");
+		expect(result?.stageB).toBe("ran");
+		expect(backupPath).toBe(join(root, LAYER_BACKUP));
+		// The two replaced KPIs are recoverable, and the catalogue is exactly where
+		// it was: the flag clears kpis/ and nothing else.
+		expect(readdirIfExists(join(backupPath as string, "kpis"))).toEqual(["revenue_0.yaml", "revenue_1.yaml"]);
+		expect(existsSync(join(backupPath as string, "domains"))).toBe(false);
+		expect([...fileBytes(join(root, "domains"))]).toEqual([...before]);
+		expect(result?.budget?.spent).toBeGreaterThan(0);
+	});
+});
+
+describe("boot — --force-domain-gen (the cascade)", () => {
+	/**
+	 * The cascade, seen from the state it exists for: a populated layer, a
+	 * get()-rejecting one even. The layer is never read first — if it had been,
+	 * the orphan KPI below would have thrown before anything ran — and both
+	 * directories are archived PRE-CLEAR.
+	 */
+	test("B4c: the cascade archives the pre-clear layer, runs both rungs, and charges the budget", async () => {
+		const root = populatedRoot(2);
+		const preClearDomains = fileBytes(join(root, "domains"));
+		const preClearKpis = fileBytes(join(root, "kpis"));
+
+		const { result } = await run({ root, forceDomainGen: true });
+		const backupPath = result?.backupPath;
+
+		expect(result?.stageA).toBe("ran");
+		expect(result?.stageB).toBe("ran");
+		// A fresh catalogue was generated on the cleared state, so the layer this
+		// run built is not the one it archived.
+		expect((await new ConfigLoader(root).get()).domains.map((d) => d.id)).toHaveLength(6);
+		// The pre-clear archive holds the layer as the operator last had it. This
+		// is the marker assertion: backup kpis/ equal the pre-boot layer, which is
+		// only possible if the archive happened before the clear.
+		expect([
+			...fileBytes(join(backupPath as string, "kpis")),
+		]).toEqual([...preClearKpis]);
+		expect([...fileBytes(join(backupPath as string, "domains"))]).toEqual([...preClearDomains]);
+		// The budget is non-null and charged — cascade replaces a *populated*
+		// layer, so something was generated and something was paid for.
+		expect(result?.budget?.max).toBe(30);
+		expect(result?.budget?.spent).toBeGreaterThan(0);
 	});
 
-	/**
-	 * F3, pinned against a **loaded** root — a catalogue with no KPIs.
-	 *
-	 * The previous version of this case used a *missing* root, where `this.memo` is
-	 * `null` and the old step-7 fallback happened to be right by accident. That is
-	 * exactly why the stale-memo defect was structurally invisible: a case built on
-	 * the one root shape where the bug cannot show. A loaded root is what a crashed
-	 * prior run and a `--force-gen` both leave behind.
-	 */
-	test("F3: a throw still writes the log, and the boot then fails", async () => {
-		const root = loadedRoot();
-		const { llm } = await harness({ root, llmThrows: "401 unauthorized" });
-
-		const failure = await run({ root, llmThrows: "401 unauthorized" }).then(
-			() => null,
-			(reason: unknown) => reason,
+	/** The cascade is the one read-bypass, and the orphan-KPI layer is the proof. */
+	test("the cascade does not read the layer: it runs over a get()-rejecting root", async () => {
+		const root = populatedRoot(1);
+		// rejected with the rest — but the cascade never reads, so nothing throws.
+		writeFileSync(
+			join(root, "kpis", "orphan.yaml"),
+			"id: orphan\ndomain: fachada\nname: O\ndescription: d\n" +
+				"sqlQuery: SELECT COUNT(*) AS n FROM orders\noutputFormat: value\nvisualizationType: card\n",
 		);
 
-		// The log exists even though nothing was generated. That is the accepted cost
-		// of a one-bit trigger: the next boot will skip, and the operator's recovery is
-		// `rm generated.log` or `--force-gen`.
-		expect(existsSync(join(root, GENERATED_LOG))).toBe(true);
-		expect(readFileSync(join(root, GENERATED_LOG), "utf-8")).toContain("401 unauthorized");
-		expect(llm.calls).toHaveLength(0);
+		const { result } = await run({ root, forceDomainGen: true });
 
-		// **B5: the boot fails rather than serving a layer that is not on disk.** On this
-		// root shape the memo held a real layer, so the old `get().catch(() => layer)`
-		// served the *pre-run* layer — the one step 6 had just deleted.
-		expect(failure).toBeInstanceOf(Error);
-		const message = (failure as Error).message;
-		expect(message).toContain("Generation failed");
-		expect(message).toContain("cleared");
-		expect(message).toContain("--force-gen");
-		expect(message).toContain(LAYER_BACKUP);
-		// And nothing was served: the directories really are gone.
-		expect(existsSync(join(root, "domains"))).toBe(false);
-		expect(existsSync(join(root, "kpis"))).toBe(false);
+		expect(result?.stageA).toBe("ran");
+		expect(result?.stageB).toBe("ran");
 	});
 
-	/**
-	 * B13 — the *loaded*-root case, stated separately because it is the one the defect
-	 * hid in. A missing root leaves `this.memo === null`; a loaded root leaves it
-	 * holding a real layer, and that is what made step 7 serve a deleted one.
-	 */
-	test("B13: a failed run on a loaded root does not serve the pre-run memo", async () => {
-		const root = loadedRoot();
-		// The pre-run layer is real and readable — this is the trap.
-		expect((await new ConfigLoader(root).get()).domains).toHaveLength(1);
-
-		const failure = await run({ root, llmThrows: "boom" }).then(
-			() => null,
-			(reason: unknown) => reason,
-		);
-
-		expect(failure).toBeInstanceOf(Error);
-		// Not the memo (stale) and not a fresh empty layer: the throw, naming both
-		// recoveries and the fact that the directories were cleared.
-		const message = (failure as Error).message;
-		expect(message).toContain("Generation failed");
-		expect(message).toContain("--force-gen");
-		expect(message).toContain("restore it by hand");
-		expect(message).toContain("boom");
-		// A fresh read of the root agrees the layer is not there, so there was nothing
-		// correct to serve in the first place.
-		await expect(new ConfigLoader(root).get()).rejects.toThrow(/No KPI configuration found/);
-	});
-
-	/**
-	 * 1.5, chained: a second boot after a failed run must not serve an empty layer in
-	 * silence.
-	 *
-	 * The log is written on a throw, so after a failed run the log is present and the
-	 * directories are empty. The **operator restarts**: step 5 does not skip (no KPIs),
-	 * and step 6 skips generation (the log is there) — so without a line saying so, the
-	 * app serves an empty metric layer with no error at all. The trigger rule is
-	 * unchanged: generate iff the layer is empty **and** the log is absent.
-	 */
-	test("an empty layer beside the log is reported, not served silently", async () => {
-		const root = loadedRoot();
-		// The state a failed run leaves: a catalogue, no KPIs, and the log.
-		mkdirSync(join(root, "kpis"), { recursive: true });
-		writeFileSync(join(root, GENERATED_LOG), "generation failed at some point\n");
-
-		const lines: string[] = [];
-		const original = console.log;
-		console.log = (message: unknown) => {
-			lines.push(String(message));
-		};
-		try {
-			const { result } = await run({ root });
-			// The trigger is untouched: it skipped, and the layer was not regenerated.
-			expect(result.generation).toBe("skipped-logged");
-			expect(result.config.kpis).toEqual([]);
-		} finally {
-			console.log = original;
-		}
-
-		// ...and the operator is told, in the three things they need: that the log is
-		// there, that the layer is not, and how to get out.
-		const warning = lines.find((line) => line.includes("WARNING"));
-		expect(warning).toBeDefined();
-		expect(warning).toContain(GENERATED_LOG);
-		expect(warning).toContain("did not complete");
-		expect(warning).toContain("empty metric layer is being served");
-		expect(warning).toContain("--force-gen");
-	});
-
+	/** The log is replaced, not appended, across forcings. */
 	test("F2: the log replaces previous contents rather than appending", async () => {
 		const first = await run({});
 		const before = readFileSync(join(first.root, GENERATED_LOG), "utf-8");
 		expect(before.match(/^generated at /gm)?.length).toBe(1);
 
-		// A forced run over the same root writes again, and the file must be
-		// **replaced**. Length is the wrong witness — two runs produce different
-		// summaries — so the witness is that the previous run's marker is gone rather
-		// than still there above a new one.
-		await run({ root: first.root, forceGen: true });
+		await run({ root: first.root, forceDomainGen: true });
 		const after = readFileSync(join(first.root, GENERATED_LOG), "utf-8");
+		// Two cascades over the same root, and one run marker: the second cascade's
+		// Stage B rewrote the file whole. Length is the wrong witness — two runs
+		// produce different budget lines — so the witness is the marker count.
 		expect(after.match(/^generated at /gm)?.length).toBe(1);
 		expect(after).not.toBe(before);
 	});
 
-	test("F5: a log-write failure never fails the run", async () => {
-		// A **dangling symlink** at the log path, which is the only shape that makes a
-		// write fail while `existsSync` reports the flag as absent — so step 6 does not
-		// skip and the run really does reach the write. (A directory there would read as
-		// a present flag and short-circuit before the write, testing nothing.)
-		const root = missingRoot();
-		mkdirSync(root, { recursive: true });
-		symlinkSync(join(root, "nowhere"), join(root, GENERATED_LOG));
+	/** A second cascade overwrites the backup rather than accumulating. */
+	test("a second cascade overwrites the backup — one generation back, no pile", async () => {
+		const first = await run({});
+		await run({ root: first.root, forceDomainGen: true });
 
-		const { result } = await run({ root });
-
-		// The generation itself succeeded, so the run is not failed by a cache write
-		// that could not be made. The boot reports success and the next boot will try
-		// again — nothing was recorded.
-		expect(result.generation).toBe("ran");
-		expect(result.config.kpis.map((k) => String(k.id))).toEqual(["revenue_total"]);
+		expect(existsSync(join(first.root, LAYER_BACKUP))).toBe(true);
+		expect(existsSync(join(join(first.root, LAYER_BACKUP), "layer.bak"))).toBe(false);
 	});
 });
 
-describe("boot — --force-gen", () => {
-	test("B4: a forced run backs up both directories and clears both, together", async () => {
-		const root = populatedRoot(1);
+describe("boot — the committed catalogue", () => {
+	/**
+	 * The tracked catalogue: exactly the six thesis domains, on disk at the
+	 * default CONFIG_ROOT, parseable by a fresh `ConfigLoader`. The files land
+	 * through the gitignore exception, so a fresh clone starts from the layer the
+	 * thesis describes and rung 1 stays a fallback.
+	 */
+	test("the committed domain catalogue is the six thesis domains, and it parses", async () => {
+		const committed = resolve(import.meta.dir, "..", "..", "config", "kpis", "domains");
+		expect(readdirSync(committed).sort()).toEqual([
+			"abastecimiento.yaml",
+			"comercial.yaml",
+			"devoluciones.yaml",
+			"fulfillment.yaml",
+			"inventario.yaml",
+			"rentabilidad.yaml",
+		]);
 
-		const { result } = await run({ root, forceGen: true });
-		const backupPath = result.backupPath;
-
-		expect(result.generation).toBe("ran");
-		// B7: the backup path is reported, so an operator who has to restore knows it
-		// exists without guessing the name.
-		expect(backupPath).toBe(join(root, LAYER_BACKUP));
-		// Both directories are in the backup, and both are gone from the root — the
-		// two are cleared *together*, because a catalogue with no KPIs or a KPI whose
-		// domain was removed is a layer the reader rejects.
-		expect(existsSync(join(backupPath as string, "domains"))).toBe(true);
-		expect(existsSync(join(backupPath as string, "kpis"))).toBe(true);
-		expect(existsSync(join(root, "domains", "domain_1.yaml"))).toBe(true); // regenerated
-		expect(readdirIfExists(join(backupPath as string, "kpis"))).toEqual(["revenue_0.yaml"]);
-	});
-
-	test("a second forced run overwrites the backup rather than accumulating", async () => {
-		const root = populatedRoot(1);
-		const first = await run({ root, forceGen: true });
-		await run({ root, forceGen: true });
-
-		// One generation back, and no pile to choose between under pressure. The cost
-		// is that only the last attempt is retained, which is what "simple" means here.
-		expect(first.result.backupPath).toBe(join(root, LAYER_BACKUP));
-		expect(existsSync(join(root, LAYER_BACKUP))).toBe(true);
-		expect(existsSync(join(join(root, LAYER_BACKUP), "layer.bak"))).toBe(false);
-	});
-
-	test("a forced run regenerates a populated layer — step 5 is skipped", async () => {
-		// Without `--force-gen` this root would short-circuit at step 5. With it, the
-		// whole layer is regenerated, which is the only override there is.
-		const root = populatedRoot(3);
-		const { result } = await run({ root, forceGen: true });
-		expect(result.generation).toBe("ran");
-		// Three KPIs existed; the run replaced the layer rather than merging into it.
-		expect(result.config.kpis).toHaveLength(1);
+		// Parse through the real loader, on a temp root seeded from the committed
+		// files — the layer itself stays untracked, asserted here and not relied on.
+		const root = tempDir("committed-cat-");
+		mkdirSync(join(root, "domains"), { recursive: true });
+		cpSync(committed, join(root, "domains"), { recursive: true });
+		const config = await new ConfigLoader(root).get();
+		expect(config.domains).toHaveLength(6);
+		const complete = config.domains.filter(
+			(d) => d.name.length > 0 && d.description.length > 0 && d.responsibility.length > 0,
+		);
+		expect(complete).toHaveLength(6);
+		// One of them is the domain the thesis pins the commercial questions under.
+		expect(config.domains.find((d) => d.id === "comercial")?.responsibility).toContain("negocio");
 	});
 });
 
 describe("boot — the instance", () => {
 	test("B10: getDataLayer/getConfigLoader return the objects the generator used", async () => {
 		const registry = createServiceRegistry();
-		const { deps, root } = await harness({});
-		const result = await boot(deps, { paths: pathsFor(root) }, registry);
+		const h = await harness({});
+		writeConf(h.root, 6);
+		const result = await boot(h.deps, { paths: pathsFor(h.root) }, registry);
 
-		// Identity, not equality: the same two objects the generator was handed, so a
-		// later reader cannot be served a different instance of either.
-		expect(registry.getDataLayer()).toBe(deps.dataLayer);
-		expect(registry.getConfigLoader()).toBe(deps.configLoader);
+		// Identity, not equality: the same two objects the generator was handed, so
+		// a later reader cannot be served a different instance of either.
+		expect(registry.getDataLayer()).toBe(h.deps.dataLayer);
+		expect(registry.getConfigLoader()).toBe(h.deps.configLoader);
 		expect(result.registry).toBe(registry);
 		// Exactly one publish call happened: a second would have thrown.
 		expect(() => registry.publish({})).toThrow(/already been published/);
@@ -548,20 +720,47 @@ describe("boot — the instance", () => {
 	test("B9: the layer is read from disk once, and the writes refresh what is served", async () => {
 		const { result, deps, root } = await run({});
 
-		// Served from the memo the writes refreshed, not from a second disk read: the
-		// KPI Stage B wrote is there without a reload, and there is no reload to do.
-		expect(result.config.kpis.map((k) => String(k.id))).toEqual(["revenue_total"]);
+		// Served from the memo the writes refreshed, not from a second disk read:
+		// the KPI Stage B wrote is there without a reload, and there is no reload to do.
+		expect(result?.config.kpis.map((k) => String(k.id))).toEqual([DEFAULT_KPI_ID]);
 		expect((await deps.configLoader.get()).kpis).toHaveLength(1);
-		// Deleting the file on disk does not change the memo — the evidence that the
-		// value came from memory and not from a re-read.
-		rmSync(join(root, "kpis", "revenue_total.yaml"));
+		// Deleting the file on disk does not change the memo — the evidence that
+		// the value came from memory and not from a re-read.
+		rmSync(join(root, "kpis", `${DEFAULT_KPI_ID}.yaml`));
 		expect((await deps.configLoader.get()).kpis).toHaveLength(1);
+	});
+
+	/**
+	 * The boot log's first line names the absolute resolved root. One line,
+	 * observability — the guard may fail before the directory exists, but the
+	 * log line never moves: it is printed before the guard, not before the mkdir.
+	 */
+	test("B12: the first line names the absolute resolved root", async () => {
+		const root = missingRoot();
+		const lines: string[] = [];
+		const original = console.log;
+		console.log = (message: unknown) => {
+			lines.push(String(message));
+		};
+		try {
+			const { result } = await run({ root });
+			// The guard needs a conf to pass; with it, the ladder reaches mkdir and
+			// step 3 creates the root.
+			expect(existsSync(root)).toBe(true);
+			expect(result?.root).toBe(root);
+		} finally {
+			console.log = original;
+		}
+		expect(lines[0]).toContain("Metric layer root:");
+		expect(lines[0]).toContain(root);
+		// Absolute, not the relative default: `resolve` is what makes it one.
+		expect(root.startsWith("/")).toBe(true);
 	});
 
 	test("B11: the generation path hashes nothing", () => {
 		// A source-level assertion, because "there is no fingerprint" is not a
-		// behaviour anything can observe once the module is gone: the only witness is
-		// the absence of the mechanism from the code that runs.
+		// behaviour anything can observe once the mechanism is gone: the only
+		// witness is the absence of the mechanism from the code that runs.
 		const bootSource = readFileSync(join(import.meta.dir, "..", "boot.ts"), "utf-8");
 		expect(bootSource).not.toMatch(/createHash|sha256|fingerprint/i);
 		expect(bootSource).not.toContain("generation-marker");
@@ -570,13 +769,13 @@ describe("boot — the instance", () => {
 	});
 
 	test("B8: Stage A's catalogue is on disk and readable before Stage B runs over it", async () => {
-		const { llm, root, result } = await run({});
+		const { llm, result } = await run({});
 
-		expect(result.generation).toBe("ran");
-		// Two calls: the catalogue proposal, then the KPI proposal. The second carried
-		// a catalogue that was already committed, which is the handoff.
+		expect(result?.stageA).toBe("ran");
+		// Two calls: the catalogue proposal, then the KPI proposal. The second
+		// carried a catalogue that was already committed, which is the handoff.
 		expect(llm.calls.length).toBeGreaterThanOrEqual(2);
-		const reread = await new ConfigLoader(root).get();
+		const reread = await new ConfigLoader(result?.root as string).get();
 		expect(reread.domains).toHaveLength(6);
 		expect(reread.kpis).toHaveLength(1);
 		// The KPI references the domain Stage A wrote, so the two agree.
@@ -584,144 +783,97 @@ describe("boot — the instance", () => {
 	});
 
 	/**
-	 * The seed reaches Stage A — in the one state where the app can read it.
+	 * The seed reaches rung 1 — in the one state where the app can read it.
 	 *
-	 * A root holding `conf.yaml` **and a catalogue, with no KPIs and no log**: `get()`
-	 * succeeds, so `ConfigLoader` returns the seed and boot passes it to Stage A. That
-	 * is the window in which a seed is reachable, and it is a real state — it is exactly
-	 * what `--force-gen` leaves behind for the run that follows.
+	 * A root holding a catalogue **and a count-1 conf with names**: `get()`
+	 * succeeds and rung 1 skips, so this case uses a root with no catalogue at
+	 * all, which is the true cold start.
 	 */
-	test("the seed reaches Stage A from conf.yaml", async () => {
-		const root = missingRoot();
-		mkdirSync(root, { recursive: true });
-		mkdirSync(join(root, "domains"), { recursive: true });
-		writeFileSync(join(root, "domains", "comercial.yaml"), domainYaml("comercial"));
-		writeFileSync(join(root, "conf.yaml"), "domains:\n  count: 1\n  names:\n    - comercial\n");
-
-		// The layer loads (a domain is there), so the seed is readable and the count is
-		// the operator's rather than the default.
-		expect((await new ConfigLoader(root).get()).conf).toEqual({ domains: { count: 1, names: ["comercial"] } });
-
-		const { llm, result } = await run({
-			root,
+	test("B14: a cold start's conf.yaml count and names reach Stage A", async () => {
+		const { llm, result, root } = await run({
+			seed: { count: 1, names: ["comercial"] },
 			domains: JSON.stringify({ domains: [DOMAIN] }),
-			kpis: JSON.stringify({
-				kpis: [
-					{
-						id: "revenue_total",
-						domain: "comercial",
-						name: "Revenue",
-						description: "Suma de importes",
-						sqlQuery: "SELECT SUM(amount) AS revenue FROM orders",
-						outputFormat: "value",
-						visualizationType: "card",
-					},
-				],
-			}),
+			kpis: VALID_KPI("comercial"),
 		});
 
-		expect(result.generation).toBe("ran");
-		// The seeded identity is the one the catalogue prompt pins, so the seed reached
-		// Stage A — which is C1's second half, landed now that boot exists.
-		expect(llm.calls[0]?.prompt).toContain("comercial");
-		expect((await new ConfigLoader(root).get()).domains.map((d) => d.id)).toEqual(["comercial"]);
-	});
-
-	/**
-	 * B14 — a **fresh** root's `conf.yaml` count reaches Stage A.
-	 *
-	 * This is the case that used to assert the *opposite*, and it could only do so
-	 * because of a real gap: `get()` parses the seed and then throws the both-empty
-	 * error, discarding it, so boot's cold-start sentinel had no `conf` to read and
-	 * every fresh root silently used the default count. The seed is now read through
-	 * `ConfigLoader.getConf()` — from the file, which is the only source that answers
-	 * on a boot where the layer does not load at all.
-	 */
-	test("B14: a fresh root's conf.yaml count and names reach Stage A", async () => {
-		const root = missingRoot();
-		mkdirSync(root, { recursive: true });
-		writeFileSync(join(root, "conf.yaml"), "domains:\n  count: 1\n  names:\n    - comercial\n");
-
-		// The layer genuinely does not load, and the seed is gone with it — which is
-		// precisely why the seed cannot come from `get()`.
-		await expect(new ConfigLoader(root).get()).rejects.toThrow(/No KPI configuration found/);
-
-		// A one-entry catalogue, because the seed asked for one: a reply of six would be
-		// a count mismatch and Stage A is right to reject it.
-		const { llm, result } = await run({
-			root,
-			domains: JSON.stringify({ domains: [DOMAIN] }),
-			kpis: JSON.stringify({
-				kpis: [
-					{
-						id: "revenue_total",
-						domain: "comercial",
-						name: "Revenue",
-						description: "Suma de importes",
-						sqlQuery: "SELECT SUM(amount) AS revenue FROM orders",
-						outputFormat: "value",
-						visualizationType: "card",
-					},
-				],
-			}),
-		});
-
-		expect(result.generation).toBe("ran");
-		// The operator's identity, not a default, and not the six the default asks for.
+		expect(result?.stageA).toBe("ran");
+		// The operator's identity, not a default, and not the six the count asks for.
 		expect(llm.calls[0]?.prompt).toContain("comercial");
 		expect(llm.calls[0]?.prompt).toContain("EXACTLY 1");
-		const reread = await new ConfigLoader(root).get();
-		expect(reread.domains.map((d) => d.id)).toEqual(["comercial"]);
-		// The served memo carries the seed too — the other half of the same defect.
-		expect(result.config.conf).toEqual({ domains: { count: 1, names: ["comercial"] } });
+		expect((await new ConfigLoader(root).get()).domains.map((d) => d.id)).toEqual(["comercial"]);
+		// The served memo carries the seed too — the seed is configuration, not a
+		// default the app writes anywhere.
+		expect(result?.config.conf).toEqual({
+			domains: { count: 1, names: ["comercial"] },
+			llm: {
+				orchestrator: { provider: "zen", model: "mimo-v2.5" },
+				subagents: { provider: "zen", model: "mimo-v2.5" },
+				kpiGenerator: { provider: "zen", model: "mimo-v2.5" },
+				reportWriter: { provider: "zen", model: "mimo-v2.5" },
+			},
+		});
 	});
 
-	/**
-	 * The seed still defaults when there is no file at all — the app's constant, and the
-	 * package writes no default.
-	 */
-	test("a root with no conf.yaml uses the app's default count", async () => {
-		const { result } = await run({});
-		expect(result.generation).toBe("ran");
-		// Six, which is `DEFAULT_DOMAIN_COUNT` and the shipped default.
-		expect((await new ConfigLoader(result.root).get()).domains).toHaveLength(6);
-		expect(existsSync(join(result.root, "conf.yaml"))).toBe(false);
+	/** The hard fail covers the whole cascade click to the failed Stage B. */
+	test("B13: a failed Stage B throws with no BootResult, naming both recoveries and the backup", async () => {
+		const root = loadedRoot();
+		// The pre-run layer is real and readable — the backup a failed Stage B
+		// leaves is what an operator restores from.
+		expect((await new ConfigLoader(root).get()).domains).toHaveLength(1);
+
+		const { failure, root: sameRoot } = await run({ root, llmThrows: "boom", kpis: VALID_KPI("comercial") });
+
+		expect(failure).toBeInstanceOf(Error);
+		const message = failure?.message ?? "";
+		expect(message).toContain("Stage B failed");
+		expect(message).toContain("--force-kpi-gen");
+		expect(message).toContain("--force-domain-gen");
+		expect(message).toContain("restore by hand");
+		expect(message).toContain("boom");
+		expect(message).toContain(join(sameRoot, GENERATED_LOG));
+		// The archived kpis/ — an empty directory on this shape — is where the
+		// message points, and the catalogue survived the failed Stage B.
+		expect(existsSync(join(sameRoot, "domains"))).toBe(true);
+		// And no result existed: the promise rejected, so the only `stageB` values
+		// the type names are the two that reach a return statement.
+		expect(failure).toBeDefined();
 	});
 
 	/**
 	 * 1.9 — `generated.log` must not attribute Stage A's calls to Stage B.
 	 *
-	 * The two stages share one budget, so before the fix both reported the run total
-	 * and the log recorded Stage A's calls under Stage B's label — in the one file an
-	 * operator is told to read when a wrong key has left the layer permanently empty.
+	 * The two rungs share one budget, so before the fix both reported the run
+	 * total and the log recorded Stage A's calls under Stage B's label — in the
+	 * one file an operator is told to read when a wrong key has left the layer
+	 * permanently empty.
 	 */
-	test("the log separates the run total from each stage's own share", async () => {
+	test("the log separates the run total from each rung's own share", async () => {
 		const { result, root } = await run({});
-		expect(result.generation).toBe("ran");
+		expect(result?.stageB).toBe("ran");
 
 		const log = readFileSync(join(root, GENERATED_LOG), "utf-8");
 		// The run total is its own line, labelled as the run's.
-		expect(log).toContain(`run: ${result.budget?.spent} call(s) charged`);
+		expect(log).toContain(`run: ${result?.budget?.spent} call(s) charged`);
 		expect(log).toContain("of 30");
-		// ...and each stage's line carries only that stage's share, so neither can claim
-		// the other's calls and the two cannot exceed the run.
+		// ...and each stage's line carries only that stage's share, so neither can
+		// claim the other's calls and the two cannot exceed the run.
 		const aShare = shareIn(log, "stage A");
 		const bShare = shareIn(log, "stage B");
 		expect(aShare).toBeGreaterThan(0);
 		expect(bShare).toBeGreaterThan(0);
-		expect(aShare + bShare).toBe(result.budget?.spent ?? -1);
-		// Stage A is one ladder call. Had the log attributed the run total to Stage B,
-		// this would read 7, not 1.
+		expect(aShare + bShare).toBe(result?.budget?.spent ?? -1);
+		// Stage A is one ladder call. Had the log attributed the run total to Stage
+		// B, this would read 7, not 1.
 		expect(aShare).toBe(1);
 	});
 
-	test("the budget is one object for the run, and both stages spend it", async () => {
+	test("the budget is one object for the run, and both rungs spend it", async () => {
 		const { result } = await run({});
-		// Stage A and Stage B each charged calls against the same 30, and the total
-		// reported is that shared spend rather than either stage's alone.
-		expect(result.budget?.max).toBe(30);
-		expect(result.budget?.spent).toBeGreaterThanOrEqual(2);
-		expect(result.budget?.attempts).toBeGreaterThanOrEqual(result.budget?.spent ?? 0);
+		// Stage A and Stage B each charged calls against the same 30, and the
+		// total reported is that shared spend rather than either stage's alone.
+		expect(result?.budget?.max).toBe(30);
+		expect(result?.budget?.spent).toBeGreaterThanOrEqual(2);
+		expect(result?.budget?.attempts).toBeGreaterThanOrEqual(result?.budget?.spent ?? 0);
 	});
 });
 

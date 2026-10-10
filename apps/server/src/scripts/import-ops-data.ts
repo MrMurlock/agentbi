@@ -7,9 +7,9 @@
  *
  * **This script does not generate.** Generation moved to boot: the layer is produced
  * once, when the process starts, and the metric layer's trigger is the log beside it
- * rather than anything this import knows. So there is no `--force-gen` here either —
- * the only override is `bun run start -- --force-gen`, and that is a different
- * command doing a different thing.
+ * rather than anything this import knows. So there is no override here either — the
+ * `--force-kpi-gen` / `--force-domain-gen` flags belong to `bun run start`, and that is
+ * a different command doing a different thing.
  *
  * The import inputs are the operator's, in that order: the two positional arguments,
  * then `OPS_SCHEMA_PATH` / `OPS_EXCEL_PATH`, then the default in the `db:ops:import`

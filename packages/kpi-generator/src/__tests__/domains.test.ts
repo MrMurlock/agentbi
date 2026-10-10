@@ -394,7 +394,14 @@ describe("generateDomains — the seed reaches Stage A", () => {
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(
 			join(dir, "conf.yaml"),
-			"domains:\n  count: 2\n  names:\n    - comercial\n    - soporte\n",
+			// The `llm` section is required since the seed's schema made it so; the
+			// generator package reads only the seed itself, never this section.
+			"domains:\n  count: 2\n  names:\n    - comercial\n    - soporte\n" +
+				"llm:\n" +
+				"  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n" +
+				"  subagents:\n    provider: zen\n    model: mimo-v2.5\n" +
+				"  kpiGenerator:\n    provider: zen\n    model: mimo-v2.5\n" +
+				"  reportWriter:\n    provider: zen\n    model: mimo-v2.5\n",
 		);
 		const loader = new ConfigLoader(dir);
 		// A root holding only a seed is the cold-start state, so `get()` reports it as

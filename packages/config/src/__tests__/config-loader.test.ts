@@ -25,7 +25,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
-import { ConfigLoader, type DomainDefinition, type KPIDefinition, KPIDefinitionSchema } from "..";
+import { ConfigLoader, type ConfDefinition, type DomainDefinition, type KPIDefinition, KPIDefinitionSchema } from "..";
 
 const FIXTURES = join(import.meta.dir, "fixtures");
 const KPI_FIXTURES = ["order_count", "revenue_by_month", "sales_by_channel"];
@@ -75,6 +75,43 @@ function stageConfRoot(): string {
 /** The same root with a different seed, for the cases about what the file may not say. */
 function writeConf(root: string, body: string): void {
 	writeFileSync(join(root, CONF_YAML), body);
+}
+
+/**
+ * The required `llm:` section a seed now carries, added to every conf body a
+ * case writes so the round-trip asserts on `domains` and not on the section that
+ * is merely present.
+ */
+const VALID_LLM_YAML = `llm:
+  orchestrator:
+    provider: zen
+    model: mimo-v2.5
+  subagents:
+    provider: zen
+    model: mimo-v2.5
+  kpiGenerator:
+    provider: zen
+    model: mimo-v2.5
+  reportWriter:
+    provider: zen
+    model: mimo-v2.5
+`;
+
+/** The same section, as the value a compliant seed reads back. */
+const VALID_LLM: ConfDefinition["llm"] = {
+	orchestrator: { provider: "zen", model: "mimo-v2.5" },
+	subagents: { provider: "zen", model: "mimo-v2.5" },
+	kpiGenerator: { provider: "zen", model: "mimo-v2.5" },
+	reportWriter: { provider: "zen", model: "mimo-v2.5" },
+};
+
+/** The fixture seed's value: the shape every "comes back as written" case pins. */
+const VALID_CONF: ConfDefinition = { domains: { count: 6 }, llm: VALID_LLM };
+
+/** A seed body for the given seed, always carrying a valid `llm` section. */
+function seedYaml(count: number, names?: string[]): string {
+	const list = names?.map((name) => `    - ${name}\n`).join("") ?? "";
+	return `domains:\n  count: ${count}\n${list.length > 0 ? `  names:\n${list}` : ""}${VALID_LLM_YAML}`;
 }
 
 /** Staging directories a write left beside this root, which is where it creates them. */
@@ -657,7 +694,7 @@ describe("ConfigLoader.writeDomains", () => {
 		await new ConfigLoader(root).write([kpi("order_count")]);
 		const loader = new ConfigLoader(root);
 
-		expect((await loader.get()).conf).toEqual({ domains: { count: 6 } });
+		expect((await loader.get()).conf).toEqual(VALID_CONF);
 
 		await loader.writeDomains([domain("comercial"), domain("soporte")]);
 
@@ -666,10 +703,10 @@ describe("ConfigLoader.writeDomains", () => {
 		// Both neighbours of the key this verb writes. `conf` is carried from the memo
 		// it already held; `kpis` likewise, so a catalogue commit does not read as a
 		// layer rewrite to anything holding the memo.
-		expect(config.conf).toEqual({ domains: { count: 6 } });
+		expect(config.conf).toEqual(VALID_CONF);
 		expect(config.kpis.map((entry) => entry.id)).toEqual(["order_count"]);
 		// And on disk, not only in memory: the seed file was never touched.
-		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual({ domains: { count: 6 } });
+		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual(VALID_CONF);
 	});
 
 	it("W4: the null memo — a cold-start write seeds conf: null and kpis: []", async () => {
@@ -762,7 +799,7 @@ describe("ConfigLoader.writeDomains", () => {
 		const loader = new ConfigLoader(confOnly);
 
 		await expect(loader.get()).rejects.toThrow(/No KPI configuration found/);
-		expect(loader.getConf()).toEqual({ domains: { count: 6 } });
+		expect(loader.getConf()).toEqual(VALID_CONF);
 
 		// **And it does not touch the memo.** A memo set from a conf-only read would stop
 		// meaning "the layer this loader holds", and `writeDomains`' `kpis: []` fallback
@@ -777,7 +814,7 @@ describe("ConfigLoader.writeDomains", () => {
 		expect(new ConfigLoader(join(confOnly, "..", "no-such-root")).getConf()).toBeNull();
 		// Malformed is still a throw, naming the file, exactly as a `get()` would report it.
 		const broken = stageConfRoot();
-		writeConf(broken, "domains:\n  count: not-a-number\n");
+		writeConf(broken, "domains:\n  count: not-a-number\n" + VALID_LLM_YAML);
 		expect(() => new ConfigLoader(broken).getConf()).toThrow(/Invalid conf file '.*conf\.yaml'/);
 	});
 
@@ -796,9 +833,9 @@ describe("ConfigLoader.writeDomains", () => {
 
 		// The memo now carries the seed read from disk, not `null`.
 		const config = await loader.get();
-		expect(config.conf).toEqual({ domains: { count: 6 } });
+		expect(config.conf).toEqual(VALID_CONF);
 		// ...and the file was neither read into the layer nor altered by the commit.
-		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual({ domains: { count: 6 } });
+		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual(VALID_CONF);
 	});
 
 	it("W8: a root with no conf.yaml still gets conf: null", async () => {
@@ -821,7 +858,7 @@ describe("conf.yaml", () => {
 		// Pinned on the value the file carried rather than on a default: a reader that
 		// filled the count in itself would look identical here and would ignore every
 		// seed an operator ever wrote.
-		expect(config.conf).toEqual({ domains: { count: 6 } });
+		expect(config.conf).toEqual(VALID_CONF);
 		// Carrying the seed to the generator that acts on it is the other half of this
 		// label, and belongs to the slice that adds that generator.
 	});
@@ -833,7 +870,7 @@ describe("conf.yaml", () => {
 
 		// Present: read verbatim, in order, and not normalised.
 		const root = stageConfRoot();
-		writeConf(root, "domains:\n  count: 3\n  names:\n    - comercial\n    - soporte\n");
+		writeConf(root, seedYaml(3, ["comercial", "soporte"]));
 		expect((await new ConfigLoader(root).get()).conf?.domains).toEqual({
 			count: 3,
 			names: ["comercial", "soporte"],
@@ -842,7 +879,7 @@ describe("conf.yaml", () => {
 
 	it("C3: a malformed conf.yaml is rejected naming the file, at read time", async () => {
 		const root = stageConfRoot();
-		writeConf(root, "domains:\n  count: not-a-number\n");
+		writeConf(root, "domains:\n  count: not-a-number\n" + VALID_LLM_YAML);
 
 		// Named, so an operator is told which of the layer's files is wrong. And thrown
 		// by `get()`, which is the only place it can be thrown: nothing downstream has
@@ -870,7 +907,7 @@ describe("conf.yaml", () => {
 	it("C5: count is bounded at both ends, and the boundary values are accepted", async () => {
 		for (const count of [0, -1, 2.5, 10]) {
 			const root = stageConfRoot();
-			writeConf(root, `domains:\n  count: ${count}\n`);
+			writeConf(root, `domains:\n  count: ${count}\n${VALID_LLM_YAML}`);
 			await expect(new ConfigLoader(root).get()).rejects.toThrow(/Invalid conf file/);
 		}
 
@@ -878,9 +915,75 @@ describe("conf.yaml", () => {
 		// schema that rejected either would refuse a catalogue the design allows.
 		for (const count of [1, 9]) {
 			const root = stageConfRoot();
-			writeConf(root, `domains:\n  count: ${count}\n`);
+			writeConf(root, `domains:\n  count: ${count}\n${VALID_LLM_YAML}`);
 			expect((await new ConfigLoader(root).get()).conf?.domains.count).toBe(count);
 		}
+	});
+
+	it("LLM1: the required llm section — all four roles — validates and comes back", async () => {
+		const root = stageConfRoot();
+
+		expect((await new ConfigLoader(root).get()).conf?.llm).toEqual(VALID_LLM);
+		// The same read through `getConf()`, whose contract is the one boot uses on
+		// the boot where the layer does not load yet.
+		expect(new ConfigLoader(root).getConf()?.llm).toEqual(VALID_LLM);
+	});
+
+	it("LLM2: a missing llm section is rejected, naming the section, at read time", async () => {
+		const root = stageConfRoot();
+		writeConf(root, "domains:\n  count: 6\n");
+
+		// Named at read time, not when something downstream notices: a boot that
+		// reached a paid generation run with no model to call would be the most
+		// expensive place this file could first be wrong.
+		await expect(new ConfigLoader(root).get()).rejects.toThrow(/Invalid conf file '.*conf\.yaml': llm/);
+		expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': llm/);
+	});
+
+	it("LLM3: a partial llm section is rejected, naming the missing role", async () => {
+		const root = stageConfRoot();
+		const partial = VALID_LLM_YAML.replace(/  reportWriter:\n    provider: zen\n    model: mimo-v2\.5\n/, "");
+		writeConf(root, `domains:\n  count: 6\n${partial}`);
+
+		// A conf naming three roles is a typo wearing a fourth's clothes: the missing
+		// role is a rejection, not a default to be filled from somewhere.
+		await expect(new ConfigLoader(root).get()).rejects.toThrow(/reportWriter/);
+	});
+
+	it("LLM4: a non-zen kpiGenerator provider is rejected, naming the rule", async () => {
+		const root = stageConfRoot();
+		const nonZen = VALID_LLM_YAML.replace(
+			/kpiGenerator:\n    provider: zen\n/,
+			"kpiGenerator:\n    provider: google\n",
+		);
+		writeConf(root, `domains:\n  count: 6\n${nonZen}`);
+
+		// The conf read is the one boot-level entry point that sees this file, so the
+		// refine message is checked through `getConf()` — the wrap boots does on top of it.
+		expect(() => new ConfigLoader(root).getConf()).toThrow(
+			'llm.kpiGenerator.provider must be "zen": the generator has one transport',
+		);
+	});
+
+	it("LLM5: google and ollama are valid identities for the agent roles", async () => {
+		const root = stageConfRoot();
+		const mixed = VALID_LLM_YAML.replace(
+			/orchestrator:\n    provider: zen\n    model: mimo-v2\.5\n/,
+			"orchestrator:\n    provider: google\n    model: gemini-2.5-pro\n",
+		).replace(/subagents:\n    provider: zen\n    model: mimo-v2\.5\n/, "subagents:\n    provider: ollama\n    model: llama3.2\n");
+		writeConf(root, `domains:\n  count: 6\n${mixed}`);
+
+		const conf = new ConfigLoader(root).getConf();
+		expect(conf?.llm.orchestrator).toEqual({ provider: "google", model: "gemini-2.5-pro" });
+		expect(conf?.llm.subagents).toEqual({ provider: "ollama", model: "llama3.2" });
+	});
+
+	it("LLM6: an absent conf.yaml answers null, and answers nothing about the llm section", () => {
+		// The optional-side side of the contract: the schema is never reached for a
+		// file that does not exist, so `null` — not a throw about a missing section —
+		// is what a root without the file reports. Boot's named-throw guard is the
+		// caller that reads it.
+		expect(new ConfigLoader(stageDomainsOnlyRoot()).getConf()).toBeNull();
 	});
 });
 
@@ -898,10 +1001,10 @@ describe("the empty-root triage", () => {
 		// would be dropped from the memo silently, with the file still on disk to
 		// contradict it. This is the case that makes that copy load-bearing rather
 		// than tidy.
-		expect((await loader.get()).conf).toEqual({ domains: { count: 6 } });
+		expect((await loader.get()).conf).toEqual(VALID_CONF);
 		// ...and the seed was never rewritten or moved, only read.
 		expect(existsSync(join(root, CONF_YAML))).toBe(true);
-		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual({ domains: { count: 6 } });
+		expect(yaml.load(readFileSync(join(root, CONF_YAML), "utf-8"))).toEqual(VALID_CONF);
 	});
 
 	it("E2: a root holding conf.yaml and a domain, with no KPIs, loads and reports the seed", async () => {
@@ -913,7 +1016,7 @@ describe("the empty-root triage", () => {
 		// would find nothing here, report `null`, and silently ignore every seed
 		// without a single failure anywhere.
 		const config = await new ConfigLoader(root).get();
-		expect(config.conf).toEqual({ domains: { count: 6 } });
+		expect(config.conf).toEqual(VALID_CONF);
 		expect(config.domains.map((entry) => entry.id)).toEqual(["comercial"]);
 		expect(config.kpis).toEqual([]);
 	});
