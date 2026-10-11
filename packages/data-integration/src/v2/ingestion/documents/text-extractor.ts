@@ -1,3 +1,12 @@
+// The pdf-parse library ships no typings; this ambient declaration (src/v2/types/pdf-parse.d.ts)
+// is the only statement of its shape, so it is referenced from the importing module — a tsconfig
+// in any other package that compiles this file then also sees the declaration (the repo-root
+// `bun run check-types` trip). Triple-slash directives are only parsed at the top of the file.
+/// <reference path="../../types/pdf-parse.d.ts" />
+
+// mammoth extracts the raw text layer of .docx (OOXML) files; pure JS, runs under Bun as-is.
+import mammoth from "mammoth";
+
 import { IngestionError } from "../../kernel/errors";
 import type { DocumentMetadata, DocumentSource } from "../../kernel/types";
 
@@ -16,6 +25,8 @@ export async function extractDocument(source: DocumentSource): Promise<Extracted
 		case "txt":
 		case "md":
 			return extractText(source);
+		case "docx":
+			return extractDocx(source);
 		default:
 			throw new IngestionError(`Unsupported document source type "${String(source.type)}"`);
 	}
@@ -71,6 +82,31 @@ async function extractPdf(source: DocumentSource): Promise<ExtractedDocument> {
 			throw error;
 		}
 		throw new IngestionError(`Failed to parse PDF "${source.path}"`, { cause: error });
+	}
+}
+
+async function extractDocx(source: DocumentSource): Promise<ExtractedDocument> {
+	if (source.path === undefined || source.path === "") {
+		throw new IngestionError('DOCX source requires "path"');
+	}
+	let buffer: Buffer;
+	try {
+		buffer = Buffer.from(await Bun.file(source.path).arrayBuffer());
+	} catch (error) {
+		throw new IngestionError(`Failed to read DOCX file "${source.path}"`, { cause: error });
+	}
+	try {
+		const result = await mammoth.extractRawText({ buffer });
+		const metadata: DocumentMetadata = {
+			filename: source.path.split(/[\\/]/).pop(),
+			fileType: "docx",
+		};
+		return { text: normalizeText(result.value), metadata };
+	} catch (error) {
+		if (error instanceof IngestionError) {
+			throw error;
+		}
+		throw new IngestionError(`Failed to parse DOCX "${source.path}"`, { cause: error });
 	}
 }
 

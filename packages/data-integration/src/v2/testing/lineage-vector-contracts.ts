@@ -161,5 +161,37 @@ export function vectorStoreContractSuite(
 				await dispose();
 			}
 		});
+
+		// Delete-by-source: EVERY fixture document carries the `source` key on
+		// both engines — the adapter omits metadatas for the whole batch when any
+		// document lacks one, and under the exact-count rule a mixed fixture would
+		// fail loudly on Chroma (0 deleted ≠ N) while tautologically passing on
+		// Memory. That divergence is what the all-stamped fixture prevents.
+		test("deletes chunks by scalar metadata and returns the exact deleted count", async () => {
+			const { store, dispose } = await make();
+			try {
+				const collection = `${namespace}_delete`;
+				await store.ensureCollection(collection);
+				await store.addDocuments(collection, [
+					{ content: "old note alpha", metadata: { source: "/files/a.md" } },
+					{ content: "old note beta", metadata: { source: "/files/a.md" } },
+					{ content: "other source wholly", metadata: { source: "/files/b.md" } },
+				]);
+
+				const deleted = await store.deleteDocuments(collection, { source: "/files/a.md" });
+				expect(deleted).toBe(2);
+
+				const remaining = await store.search(collection, "other source", { nResults: 10 });
+				expect(remaining.hits.length).toBeGreaterThanOrEqual(1);
+				for (const hit of remaining.hits) {
+					expect(hit.content).not.toContain("old note");
+				}
+
+				// First replaceSource import: no prior chunks, the zero is success.
+				expect(await store.deleteDocuments(`${namespace}_delete_empty`, { source: "/files/a.md" })).toBe(0);
+			} finally {
+				await dispose();
+			}
+		});
 	});
 }

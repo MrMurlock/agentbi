@@ -27,6 +27,13 @@ export interface DocumentMetadata {
 	modifiedAt?: string;
 	sizeBytes?: number;
 	language?: string;
+	/** The caller's replace identity, stamped by the documents pipeline verbatim
+	 *  from DocumentSource.path (pathless sources have none), applied LAST in the
+	 *  merge chain — after options.metadata — so the stamp is authoritative and a
+	 *  caller-supplied options.metadata.source is overridden, silently ignored.
+	 *  Distinct from `filename` (the extracted basename) so replace-by-path cannot
+	 *  collide with extraction. */
+	source?: string;
 	tags?: string[];
 	customFields?: Record<string, unknown>;
 }
@@ -147,7 +154,10 @@ export interface IngestDocumentsOptions {
 	chunkSize?: number;
 	chunkOverlap?: number;
 	strategy?: ChunkingStrategy;
-	extractMetadata?: boolean;
+	/** When true, all prior chunks stamped with this source's path are deleted
+	 *  after extraction/chunking succeed (edit-in-place semantics). Requires a
+	 *  `path` source: an inline `content` blob has no replace identity. */
+	replaceSource?: boolean;
 	metadata?: DocumentMetadata;
 }
 

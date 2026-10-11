@@ -1,4 +1,4 @@
-import { ChromaClient, type Collection, type EmbeddingFunction, type Metadata, type Where, type WhereDocument } from "chromadb";
+import { ChromaClient, ChromaNotFoundError, type Collection, type EmbeddingFunction, type Metadata, type Where, type WhereDocument } from "chromadb";
 import { DefaultEmbeddingFunction } from "@chroma-core/default-embed";
 import type { VectorStore } from "../../kernel/ports";
 import type { VectorEngineConfig } from "../../config";
@@ -106,6 +106,28 @@ export class ChromaVectorEngine implements VectorStore {
 		return collection;
 	}
 
+	/**
+	 * Resolves an EXISTING collection via client.getCollection, which chromadb
+	 * documents as throwing when the collection is missing (ChromaNotFoundError,
+	 * its 404 mapping). Deliberately different from `collection()`: resolving a
+	 * collection for a read (search/delete) must not CREATE an empty one.
+	 */
+	private async existingCollection(name: string): Promise<Collection> {
+		const cached = this.collections.get(name);
+		if (cached) {
+			return cached;
+		}
+		const client = this.client;
+		if (!client) {
+			throw new InitializationError("Chroma engine is not initialized");
+		}
+		const embedding = this.embedding();
+		return client.getCollection({
+			name,
+			...(embedding !== undefined ? { embeddingFunction: embedding } : {}),
+		});
+	}
+
 	async ensureCollection(name: string): Promise<void> {
 		await this.collection(name);
 	}
@@ -148,7 +170,17 @@ export class ChromaVectorEngine implements VectorStore {
 	}
 
 	async search(collectionName: string, query: string, options: VectorSearchOptions): Promise<VectorSearchResult> {
-		const collection = await this.collection(collectionName);
+		// Engine parity with the memory store: a search on an unknown collection
+		// rejects instead of silently creating an empty one.
+		let collection: Collection;
+		try {
+			collection = await this.existingCollection(collectionName);
+		} catch (error) {
+			if (isChromaNotFoundError(error)) {
+				throw new OperationError(`Unknown collection "${collectionName}"`);
+			}
+			throw error;
+		}
 		const result = await collection.query({
 			queryTexts: [query],
 			nResults: options.nResults ?? 10,
@@ -178,6 +210,37 @@ export class ChromaVectorEngine implements VectorStore {
 		return { hits };
 	}
 
+	/**
+	 * Deletes chunks whose metadata matches the flat equality `where`, keeping
+	 * the engine translation of the filter inside the adapter. Collection
+	 * resolution is getCollection-based, and only ChromaNotFoundError (the 404
+	 * mapping for a missing collection) reads as "0 deleted" — before any count
+	 * is taken — while a transient connection error or any other failure has to
+	 * propagate, never masquerade as a successful zero-count.
+	 *
+	 * The return is the ARITHMETIC DELTA of count() around the delete: the
+	 * deployed compose server is 1.0.0, whose `/delete` returns `{}` with no
+	 * count on the wire, so the client's own `deleted ?? 0` always reports 0
+	 * (even on real deletions). The delta is the only honest number; it races
+	 * only under concurrent writers (a row inserted between the two counts).
+	 */
+	async deleteDocuments(collectionName: string, where: Record<string, string | number | boolean>): Promise<number> {
+		let collection: Collection;
+		try {
+			collection = await this.existingCollection(collectionName);
+		} catch (error) {
+			if (isChromaNotFoundError(error)) {
+				return 0;
+			}
+			throw error;
+		}
+		const countBefore = await collection.count();
+		await collection.delete({ where: where as Where });
+		const countAfter = await collection.count();
+		// Deletion lowers the collection count; the honest number is the drop.
+		return Math.max(0, countBefore - countAfter);
+	}
+
 	async status(): Promise<boolean> {
 		if (!this.client) {
 			return false;
@@ -194,4 +257,8 @@ export class ChromaVectorEngine implements VectorStore {
 		this.collections.clear();
 		this.client = null;
 	}
+}
+
+function isChromaNotFoundError(error: unknown): boolean {
+	return error instanceof ChromaNotFoundError;
 }

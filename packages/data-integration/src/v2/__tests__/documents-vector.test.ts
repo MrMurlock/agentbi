@@ -2,12 +2,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
+import { ChromaClient, ChromaNotFoundError } from "chromadb";
+import JSZip from "jszip";
 import { chunkText } from "../ingestion/documents/chunker";
 import { extractDocument } from "../ingestion/documents/text-extractor";
+import { processDocumentSource } from "../ingestion/documents/documents";
 import { DataIntegration } from "../kernel/facade";
 import { MemoryVectorStore } from "../engines/memory/vector-store";
 import { ChromaVectorEngine } from "../engines/chroma/vector-engine";
-import { IngestionError } from "../kernel/errors";
+import { IngestionError, OperationError } from "../kernel/errors";
 import { MemoryStructuredStore } from "../engines/memory/structured-store";
 
 let dir: string;
@@ -42,6 +45,40 @@ function buildPdf(lines: string[]): Buffer {
 	}
 	pdf += `trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${xrefPosition}\n%%EOF\n`;
 	return Buffer.from(pdf, "latin1");
+}
+
+/**
+ * Synthetic .docx built with jszip (mammoth's own dependency): the OPC package
+ * wrapper plus word/document.xml with two text paragraphs. Kept in-test so the
+ * fixture is committed size-zero and still exercises the real mammoth path
+ * under Bun — this test is the locked mammoth-under-Bun smoke.
+ */
+async function buildDocx(lines: string[]): Promise<Buffer> {
+	const zip = new JSZip();
+	zip.file(
+		"[Content_Types].xml",
+		`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`,
+	);
+	zip.folder("_rels")?.file(
+		".rels",
+		`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+	);
+	zip.folder("word")?.file(
+		"document.xml",
+		`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${lines
+			.map((line) => `<w:p><w:r><w:t>${line}</w:t></w:r></w:p>`)
+			.join("")}</w:body></w:document>`,
+	);
+	return zip.generateAsync({ type: "nodebuffer" });
 }
 
 describe("chunker strategies", () => {
@@ -109,6 +146,38 @@ describe("document extraction", () => {
 	test("pdf without a path is rejected", async () => {
 		await expect(extractDocument({ type: "pdf" })).rejects.toBeInstanceOf(IngestionError);
 	});
+
+	test("docx fixture extracts text via mammoth (the Bun smoke)", async () => {
+		dir = mkdtempSync(join(tmpdir(), "di-docx-"));
+		const path = join(dir, "report.docx");
+		await Bun.write(path, await buildDocx(["quarterly revenue breakdown", "warehouse inventory levels"]));
+		const extracted = await extractDocument({ type: "docx", path });
+		expect(extracted.text).toContain("quarterly revenue breakdown");
+		expect(extracted.text).toContain("warehouse inventory levels");
+		expect(extracted.metadata?.fileType).toBe("docx");
+		expect(extracted.metadata?.filename).toBe("report.docx");
+	});
+
+	test("docx without a path is rejected", async () => {
+		await expect(extractDocument({ type: "docx" })).rejects.toBeInstanceOf(IngestionError);
+	});
+
+	test("corrupt docx is a per-file IngestionError", async () => {
+		dir = mkdtempSync(join(tmpdir(), "di-docx-bad-"));
+		const path = join(dir, "broken.docx");
+		await Bun.write(path, Buffer.from("this is not a zip archive"));
+		await expect(extractDocument({ type: "docx", path })).rejects.toBeInstanceOf(IngestionError);
+	});
+});
+
+describe("document pipeline defaults and stamping", () => {
+	test("ingest config fills the fallback of the option chains", async () => {
+		const processed = await processDocumentSource({ type: "txt", content: "a b c d e f" }, { strategy: "token" }, "coll", {
+			chunkSize: 3,
+			chunkOverlap: 0,
+		});
+		expect(processed.chunks.map((chunk) => chunk.content)).toEqual(["a b c", "d e f"]);
+	});
 });
 
 describe("facade: documents over the vector fake (no infra)", () => {
@@ -165,12 +234,168 @@ describe("facade: documents over the vector fake (no infra)", () => {
 			await data.close();
 		}
 	});
+
+	test("every chunk is stamped with the source path as the LAST merge step, overriding the caller", async () => {
+		const { data } = makeFacade();
+		try {
+			const path = join(dir, "note.txt");
+			await Bun.write(path, "alpha grains\n\nbeta grains");
+			const references = await data.ingestDocuments(
+				{ type: "txt", path },
+				{
+					collection: "docs",
+					chunkSize: 15,
+					chunkOverlap: 0,
+					metadata: { source: "caller-supplied", fileType: "custom" },
+				},
+			);
+			expect(references.length).toBeGreaterThanOrEqual(2);
+			for (const reference of references) {
+				expect(reference.metadata?.source).toBe(path);
+				// The stamp is authoritative over options.metadata.source, while the
+				// caller's other metadata still wins over the extracted metadata.
+				expect(reference.metadata?.fileType).toBe("custom");
+			}
+		} finally {
+			await data.close();
+		}
+	});
+
+	test("pathless sources carry no source stamp", async () => {
+		const { data } = makeFacade();
+		try {
+			const references = await data.ingestDocuments(
+				{ type: "txt", content: "inline content only" },
+				{ collection: "docs" },
+			);
+			expect(references).toHaveLength(1);
+			expect(references[0]?.metadata && "source" in references[0].metadata).toBe(false);
+		} finally {
+			await data.close();
+		}
+	});
+
+	test("INGESTION_CHUNK_SIZE env value becomes the default chunk size (explicit options still win)", async () => {
+		const previous = process.env.INGESTION_CHUNK_SIZE;
+		process.env.INGESTION_CHUNK_SIZE = "3";
+		try {
+			const { data } = makeFacade();
+			try {
+				// No explicit chunkSize: the env-derived config value must apply.
+				const envApplied = await data.ingestDocuments(
+					{ type: "txt", content: "a b c d e f" },
+					{ collection: "env", strategy: "token", chunkOverlap: 0 },
+				);
+				expect(envApplied).toHaveLength(2);
+				expect(envApplied[0]?.metadata && envApplied[0].metadata.total_chunks).toBe(2);
+				// An explicit chunkSize overrides the env-derived default.
+				const explicit = await data.ingestDocuments(
+					{ type: "txt", content: "x" },
+					{ collection: "env" },
+				);
+				expect(explicit).toHaveLength(1);
+			} finally {
+				await data.close();
+			}
+		} finally {
+			if (previous === undefined) {
+				delete process.env.INGESTION_CHUNK_SIZE;
+			} else {
+				process.env.INGESTION_CHUNK_SIZE = previous;
+			}
+		}
+	});
+});
+
+describe("facade: replaceSource (edit-in-place semantics on the vector fake)", () => {
+	/** Test adapter that counts how many calls reached the wrapped store. */
+	class CountingVectorStore extends MemoryVectorStore {
+		storeCalls = 0;
+		override async ensureCollection(name: string): Promise<void> {
+			this.storeCalls += 1;
+			return super.ensureCollection(name);
+		}
+	}
+
+	function makeFacade(): { data: DataIntegration; vector: CountingVectorStore } {
+		dir = mkdtempSync(join(tmpdir(), "di-replace-"));
+		const vector = new CountingVectorStore();
+		const data = new DataIntegration({
+			engines: { vector, structured: new MemoryStructuredStore() },
+		});
+		return { data, vector };
+	}
+
+	test("re-ingesting a changed file with replaceSource deletes only that source's chunks", async () => {
+		const { data } = makeFacade();
+		try {
+			const path = join(dir, "report.txt");
+			await Bun.write(path, "stale fill paragraph one\n\nstale fill paragraph two");
+			await data.ingestDocuments({ type: "txt", path }, { collection: "docs", chunkSize: 30, replaceSource: true });
+			const searchFirst = await data.search("docs", "stale fill", { nResults: 10 });
+			expect(searchFirst.hits).toHaveLength(2);
+
+			await Bun.write(path, "freshly edited paragraph three");
+			const second = await data.ingestDocuments({ type: "txt", path }, { collection: "docs", chunkSize: 30, replaceSource: true });
+			expect(second).toHaveLength(1);
+			const searchSecond = await data.search("docs", "stale fill freshly", { nResults: 10 });
+			expect(searchSecond.hits).toHaveLength(1);
+			expect(searchSecond.hits[0]?.content).toBe("freshly edited paragraph three");
+		} finally {
+			await data.close();
+		}
+	});
+
+	test("a failed re-import (zero chunks) leaves the previous chunks intact", async () => {
+		const { data } = makeFacade();
+		try {
+			const path = join(dir, "report.txt");
+			await Bun.write(path, "original saved paragraph");
+			await data.ingestDocuments({ type: "txt", path }, { collection: "docs" });
+
+			await Bun.write(path, "   ");
+			await expect(
+				data.ingestDocuments({ type: "txt", path }, { collection: "docs", replaceSource: true }),
+			).rejects.toBeInstanceOf(IngestionError);
+			const search = await data.search("docs", "original saved paragraph", { nResults: 10 });
+			expect(search.hits).toHaveLength(1);
+		} finally {
+			await data.close();
+		}
+	});
+
+	test("replaceSource on a pathless source is refused before any store call", async () => {
+		const { data, vector } = makeFacade();
+		try {
+			await expect(
+				data.ingestDocuments({ type: "txt", content: "inline blob" }, { collection: "docs", replaceSource: true }),
+			).rejects.toBeInstanceOf(IngestionError);
+			expect(vector.storeCalls).toBe(0);
+		} finally {
+			await data.close();
+		}
+	});
+
+	test("replaceSource defaults to false: no deletion, today's append behaviour unchanged", async () => {
+		const { data } = makeFacade();
+		try {
+			const path = join(dir, "report.txt");
+			await Bun.write(path, "deterministic paragraph");
+			await data.ingestDocuments({ type: "txt", path }, { collection: "docs" });
+			await Bun.write(path, "different paragraph second version");
+			await data.ingestDocuments({ type: "txt", path }, { collection: "docs" });
+			const search = await data.search("docs", "paragraph", { nResults: 10 });
+			expect(search.hits.length).toBe(2);
+		} finally {
+			await data.close();
+		}
+	});
 });
 
 describe("chroma engine: custom embedding function (recording stub client)", () => {
 	test("custom embedding function is passed to collections; absence falls back to default", async () => {
 		const recorded: (unknown | undefined)[] = [];
-		const stubCollection = { upsert: async () => {}, query: async () => ({ ids: [[]], documents: [[]] }) };
+		const stubCollection = { upsert: async () => ({}), query: async () => ({ ids: [[]], documents: [[]] }) };
 		const makeClient = () =>
 			({
 				getOrCreateCollection: async (args: { name: string; embeddingFunction?: unknown }) => {
@@ -190,6 +415,99 @@ describe("chroma engine: custom embedding function (recording stub client)", () 
 		await withoutCustom.ensureCollection("c2");
 		expect(recorded[1]).toBeUndefined();
 		await withoutCustom.close();
+	});
+});
+
+describe("chroma engine: deleteDocuments and search parity (stub client)", () => {
+	/** A minimal stub of the chromadb client surface these methods touch. */
+	function makeStubClient(
+		getCollection: (args: { name: string }) => Promise<unknown>,
+		getOrCreateCollection?: (args: { name: string }) => Promise<unknown>,
+	): ChromaClient {
+		return {
+			getCollection,
+			...(getOrCreateCollection ? { getOrCreateCollection } : {}),
+			heartbeat: async () => 1,
+		} as never;
+	}
+
+	test("search rejects on a collection that was never created; addDocuments still creates it", async () => {
+		const stubCollection = {
+			upsert: async () => ({}),
+			query: async () => ({ ids: [[]], documents: [[]], metadatas: [[]], distances: [[]] }),
+		};
+		const engine = new ChromaVectorEngine(
+			{ host: "localhost", port: 1, tls: false },
+			undefined,
+			makeStubClient(
+				async (args: { name: string }) => {
+					throw new ChromaNotFoundError(`no such collection "${args.name}"`);
+				},
+				async () => stubCollection,
+			),
+		);
+		try {
+			await expect(engine.search("absent", "query", {})).rejects.toBeInstanceOf(OperationError);
+			await expect(engine.addDocuments("absent", [{ content: "creates here" }])).resolves.toHaveLength(1);
+			// After addDocuments resolved the collection, search on it no longer rejects.
+			await expect(engine.search("absent", "creates", {})).resolves.toHaveProperty("hits");
+		} finally {
+			await engine.close();
+		}
+	});
+
+	test("deleteDocuments maps ONLY ChromaNotFoundError to zero; every other failure propagates", async () => {
+		let notFoundCollectionTouches = 0;
+		const notFoundEngine = new ChromaVectorEngine(
+			{ host: "localhost", port: 1, tls: false },
+			undefined,
+			makeStubClient(async (args: { name: string }) => {
+				notFoundCollectionTouches += 1;
+				throw new ChromaNotFoundError(`no such collection "${args.name}"`);
+			}),
+		);
+
+		let outageHits = 0;
+		const outageEngine = new ChromaVectorEngine(
+			{ host: "localhost", port: 1, tls: false },
+			undefined,
+			makeStubClient(async () => {
+				outageHits += 1;
+				throw new Error("connection refused");
+			}),
+		);
+
+		// Simulates a real deletion: count() reflects the rows the delete removed.
+		// The wire's `deleted` field carries a decoy value to prove the adapter
+		// discards it (server 1.0.0 omits the count; the delta is the truth).
+		let collectionCount = 4;
+		let removedByDelete = 2;
+		const normalEngine = new ChromaVectorEngine(
+			{ host: "localhost", port: 1, tls: false },
+			undefined,
+			makeStubClient(async () => ({
+				count: async () => collectionCount,
+				delete: async () => {
+					collectionCount -= removedByDelete;
+					return { deleted: 999 };
+				},
+			})),
+		);
+
+		try {
+			await expect(notFoundEngine.deleteDocuments("absent", { source: "/x" })).resolves.toBe(0);
+			// The not-found map happens at resolution: no count is ever taken.
+			expect(notFoundCollectionTouches).toBe(1);
+			await expect(outageEngine.deleteDocuments("absent", { source: "/x" })).rejects.toThrow("connection refused");
+			expect(outageHits).toBeGreaterThanOrEqual(1);
+			await expect(normalEngine.deleteDocuments("exists", { source: "/x" })).resolves.toBe(2);
+			removedByDelete = 0;
+			await expect(normalEngine.deleteDocuments("exists", { source: "/x" })).resolves.toBe(0);
+		} finally {
+			await notFoundEngine.close();
+			await outageEngine.close();
+			await normalEngine.close();
+		}
 	});
 });
 

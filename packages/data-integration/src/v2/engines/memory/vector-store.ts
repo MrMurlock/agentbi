@@ -20,6 +20,16 @@ function tokenize(text: string): string[] {
 		.filter((token) => token.length > 0);
 }
 
+/** Flat equality across every `where` entry, read from the stored metadata as-is. */
+function matches(metadata: Record<string, unknown>, where: Record<string, string | number | boolean>): boolean {
+	for (const key of Object.keys(where)) {
+		if (metadata[key] !== where[key]) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * In-memory vector store fake with deterministic token-overlap scoring.
  * Records whether a custom search embedding path was used (for adapter tests).
@@ -80,6 +90,22 @@ export class MemoryVectorStore implements VectorStore {
 
 		const limit = options.nResults ?? 10;
 		return { hits: hits.slice(0, limit) };
+	}
+
+	async deleteDocuments(collection: string, where: Record<string, string | number | boolean>): Promise<number> {
+		const bucket = this.collections.get(collection);
+		if (!bucket) {
+			return 0;
+		}
+		let deleted = 0;
+		for (const [documentId, stored] of bucket) {
+			const metadata = stored.metadata;
+			if (metadata !== undefined && matches(metadata, where)) {
+				bucket.delete(documentId);
+				deleted += 1;
+			}
+		}
+		return deleted;
 	}
 
 	async status(): Promise<boolean> {

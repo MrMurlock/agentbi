@@ -601,13 +601,31 @@ export class DataIntegration {
 		source: DocumentSource,
 		options: IngestDocumentsOptions = {},
 	): Promise<DocumentReference[]> {
+		// Guard FIRST, before any store call: replace identity is source.path, so
+		// an inline (pathless) source has nothing replaceable — the refusal must
+		// not wait for engine initialization or collection creation.
+		const replaceIdentity =
+			options.replaceSource === true ? (source.path === undefined || source.path === "" ? null : source.path) : undefined;
+		if (options.replaceSource === true && replaceIdentity === null) {
+			throw new IngestionError(
+				`replaceSource requires a "path" document source; a pathless ${source.type} source has no replaceable identity`,
+			);
+		}
 		await this.ensureInitialized();
 		const vector = await this.ensureVector();
 		const collection = options.collection ?? "default";
 		await vector.ensureCollection(collection);
-		const processed = await processDocumentSource(source, options, collection);
+		const processed = await processDocumentSource(source, options, collection, this.config.ingestion);
 		if (processed.chunks.length === 0) {
 			throw new IngestionError(`No content extracted from ${source.type} source`);
+		}
+		// Order is load-bearing: extract -> chunk -> empty-chunk guard -> delete ->
+		// upsert. The delete runs only after a successful, non-empty extraction, so
+		// a failed re-import never destroys the previous chunks. Delete-then-upsert
+		// is one call: coordination stays in the facade, the "0 deleted is fine"
+		// first-import case is the port's not-found mapping.
+		if (replaceIdentity !== undefined && replaceIdentity !== null) {
+			await vector.deleteDocuments(collection, { source: replaceIdentity });
 		}
 		return vector.addDocuments(
 			collection,
