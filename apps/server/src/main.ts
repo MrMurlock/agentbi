@@ -17,18 +17,30 @@
  * `POST /ask` wrap is a future slice over the same `ask()` contract).
  */
 
+import { ConfigLoader } from "config";
 import { boot, realDeps } from "./boot";
 import { openDataLayer } from "./data-access";
 import { resolvePaths } from "./resolve-paths";
+import { buildEmbeddingFunction } from "./embeddings";
 import { createAgentRuntime } from "./agents/agent-runtime";
 import { roleModel, createChatModel } from "./agents/chat-model";
 import { oneShotQuestion, runRepl } from "./agents/repl";
 import { stdIo } from "./agents/stdio";
 
 const paths = resolvePaths();
-const dataLayer = await openDataLayer({ structured: { databasePath: paths.dataFile } });
+// The ONE `new ConfigLoader` site (G3's occurrence count, moved here from `realDeps`):
+// the conf has to be readable BEFORE the data layer opens, because it may name the
+// transport the layer opens with. Consequence, deliberate: a malformed conf.yaml
+// fails HERE, unwrapped, naming the file; the null-conf path still reaches boot's
+// missing-conf guard verbatim (the builder is null-conf-safe and the layer opens
+// unconfigured); boot re-reads the SAME loader below, fresh read, unchanged.
+const configLoader = new ConfigLoader(paths.root);
+const dataLayer = await openDataLayer(
+	{ structured: { databasePath: paths.dataFile } },
+	buildEmbeddingFunction(configLoader.getConf()),
+);
 
-const result = await boot(realDeps(paths, dataLayer), {
+const result = await boot(realDeps(paths, dataLayer, configLoader), {
 	paths,
 	forceKpiGen: process.argv.includes("--force-kpi-gen"),
 	forceDomainGen: process.argv.includes("--force-domain-gen"),

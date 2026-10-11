@@ -15,6 +15,9 @@
  */
 
 import { DataIntegration, type ConfigOverrides } from "data-integration";
+// chromadb is the EF's same type authority data-integration itself uses (it re-exports
+// that symbol from its chroma engine); importing the type here adds no second identity.
+import type { EmbeddingFunction } from "chromadb";
 
 /**
  * An opened data layer.
@@ -44,7 +47,16 @@ const STRICT_ENGINES = true;
  * process's cwd and therefore names a different file depending on who started the
  * process — one of which would silently open an empty database. `resolvePaths()`
  * owns that path; this function is handed it.
+ *
+ * `embeddingFunction` is a **pass-through, not a decision**: the EF was built at
+ * composition (`main.ts`, from the conf) and this module learns nothing about
+ * ollama, conf or yaml. Omitted — or built from a conf with no embeddings
+ * section, which builds exactly this — means the chroma default-EF fallback
+ * applies at `initialize()`, byte-identical to before the parameter existed.
  */
-export async function openDataLayer(config: ConfigOverrides): Promise<DataLayer> {
-	return new DataIntegration({ config, strictEngines: STRICT_ENGINES });
+export async function openDataLayer(
+	config: ConfigOverrides,
+	embeddingFunction?: EmbeddingFunction,
+): Promise<DataLayer> {
+	return new DataIntegration({ config, strictEngines: STRICT_ENGINES, embeddingFunction });
 }

@@ -61,3 +61,27 @@ llm:
     # schema. Validated here exactly like the other roles.
     provider: google
     model: <google-model-id>
+
+# OPTIONAL whole key — an opt-in. Commented out because embeddinggemma-2 must be
+# pulled on the ollama this section names before it is worth anything: present,
+# the data layer serves embeddings through ollama; absent, chroma's own default
+# embedding function applies (an ONNX MiniLM model downloaded ~86 MB on first
+# use) — a fact of the data layer, not a default filled in here.
+#
+# The transport is the ONLY compiled-in one, and embedding-capable providers
+# are a smaller set than the llm roles above (so far: ollama only) — an
+# unknown provider rejects at read time rather than silently falling back.
+# The HOST is infrastructure, not conf: the ollama default endpoint applies
+# unless the process sets OLLAMA_BASE_URL.
+#
+# One identity, all the way: ingest-time and query-time embeddings both come
+# from this section's model, and swapping it later without re-ingesting
+# leaves two models in one collection.
+#
+# OPERATOR STEP: `ollama pull embeddinggemma-2` on the compose ollama
+# (bun run infra:start) before uncommenting — the model identity comes from
+# this section, never from an env var.
+#
+# embeddings:
+#   provider: ollama
+#   model: embeddinggemma-2

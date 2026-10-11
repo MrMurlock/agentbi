@@ -158,7 +158,21 @@ function readConfFile(file: string): ConfDefinition | null {
 	return parsed.data;
 }
 
-function readConf(root: string): ConfDefinition | null {
+/**
+ * Read the root's `conf.yaml`, or `null` when the file is not there.
+ *
+ * **Module-level on purpose, and exported the same way**: `ConfigLoader.getConf()`
+ * delegates to this one function, so exporting it re-surfaces the reader the
+ * loader already shares between `getConf()` and `readConfig()` — the SAME
+ * messages, the SAME zod path, one identity. It exists because a conf consumer
+ * may be a **separate process** (the ingest CLI): such a process cannot import
+ * the app's entry point, and constructing a second `ConfigLoader` is exactly
+ * the second memo the one-per-process invariant exists to prevent — so an aux
+ * process reads with this function and constructs nothing. It reads only; it
+ * constructs no loader and no layer, and `null` means exactly what it means to
+ * `getConf()`: nothing declared, never an error here (the caller reads it).
+ */
+export function readConf(root: string): ConfDefinition | null {
 	return readConfFile(join(root, CONF_FILE));
 }
 

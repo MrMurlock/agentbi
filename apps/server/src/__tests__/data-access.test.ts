@@ -17,6 +17,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import type { EmbeddingFunction } from "chromadb";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConfigOverrides } from "data-integration";
@@ -52,6 +53,11 @@ describe("openDataLayer", () => {
 		// Server mode is stated, and stated once, in a named constant.
 		expect(body).toContain("strictEngines: STRICT_ENGINES");
 		expect(source).toContain("const STRICT_ENGINES = true");
+		// The embedding function rides straight into `DataIntegration`'s options:
+		// a pass-through, not a decision — this module learns nothing about
+		// ollama, conf or yaml, and the name shows the seam this string-only
+		// check can actually see.
+		expect(body).toContain("embeddingFunction");
 	});
 
 	it("returns a layer, and constructing one contacts nothing", async () => {
@@ -63,5 +69,26 @@ describe("openDataLayer", () => {
 		expect(typeof layer.executeScript).toBe("function");
 		// ...and nothing was created on the way.
 		expect(existsSync("/tmp/not-created-by-this.db")).toBe(false);
+	});
+
+	it("constructs with an embedding function the same way — and still contacts nothing", async () => {
+		// The EF rides in as an object satisfying chroma's own `EmbeddingFunction`
+		// shape, and its `generate` MUST never fire during construction: this case
+		// is the "with the EF" half of the construct-without-contact guarantee the
+		// case above pins on its own. Typing the throw through the interface name
+		// makes a shape drift red here, not at the engine.
+		const embeddingFunction: EmbeddingFunction = {
+			generate: async () => {
+				throw new Error("an EF must never be called while the layer is merely constructed");
+			},
+		};
+
+		const layer = await openDataLayer(
+			{ structured: { databasePath: "/tmp/not-created-by-this-either.db" } },
+			embeddingFunction,
+		);
+		expect(layer).toBeDefined();
+		expect(typeof layer.executeScript).toBe("function");
+		expect(existsSync("/tmp/not-created-by-this-either.db")).toBe(false);
 	});
 });

@@ -25,7 +25,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
-import { ConfigLoader, type ConfDefinition, type DomainDefinition, type KPIDefinition, KPIDefinitionSchema } from "..";
+import {
+	ConfigLoader,
+	type ConfDefinition,
+	type DomainDefinition,
+	type KPIDefinition,
+	KPIDefinitionSchema,
+	readConf,
+} from "..";
 
 const FIXTURES = join(import.meta.dir, "fixtures");
 const KPI_FIXTURES = ["order_count", "revenue_by_month", "sales_by_channel"];
@@ -117,6 +124,22 @@ function seedYaml(count: number, names?: string[]): string {
 /** Staging directories a write left beside this root, which is where it creates them. */
 function stagingSiblings(root: string): string[] {
 	return readdirSync(join(root, "..")).filter((name) => name.startsWith(".kpi-staging-"));
+}
+
+/**
+ * Run a read that may throw, and hand back the message as text.
+ *
+ * For the case that must prove **two read paths throw the same error**, not
+ * merely that both throw: `expect(...).toThrow(x)` fits a lambda one at a
+ * time, but comparing messages side by side needs the messages captured.
+ */
+function failMessage(read: () => unknown): string {
+	try {
+		read();
+		return "<no throw>";
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
 }
 
 afterAll(() => {
@@ -984,6 +1007,73 @@ describe("conf.yaml", () => {
 		// is what a root without the file reports. Boot's named-throw guard is the
 		// caller that reads it.
 		expect(new ConfigLoader(stageDomainsOnlyRoot()).getConf()).toBeNull();
+	});
+
+	it("EMB1: an optional embeddings section parses and comes back — and absence stays valid", () => {
+		// Absence first: it is the default for every conf in this suite, and the
+		// pin is intentional — a future schema refactor that stripped the section
+		// again could not red a conf that omits it, so this fixture proves the
+		// OPTIONAL half ("no section" is a valid seed) while EMB2/EMB3 prove the
+		// trust boundary on one that is present-but-wrong.
+		expect(new ConfigLoader(stageConfRoot()).getConf()).toEqual(VALID_CONF);
+
+		// Present: read verbatim, and carried by name — the bag an operator wrote,
+		// not one a reader normalized, defaulted or chose a provider for.
+		const root = stageConfRoot();
+		writeConf(
+			root,
+			`domains:\n  count: 6\n${VALID_LLM_YAML}embeddings:\n  provider: ollama\n  model: embeddinggemma-2\n`,
+		);
+		expect(new ConfigLoader(root).getConf()?.embeddings).toEqual({
+			provider: "ollama",
+			model: "embeddinggemma-2",
+		});
+	});
+
+	it("EMB2: an unknown embeddings provider is rejected, naming the section and the allowed value", () => {
+		const root = stageConfRoot();
+		writeConf(
+			root,
+			`domains:\n  count: 6\n${VALID_LLM_YAML}embeddings:\n  provider: google\n  model: embedding-001\n`,
+		);
+
+		// Through `getConf()`, the read path a separate process reaches via the
+		// exported `readConf` too: an authoring typo cannot dress up as
+		// "unconfigured" and slip into the 86 MB default the chroma client would
+		// serve, so it rejects naming the section it failed on and the enum it
+		// wanted.
+		expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': embeddings\.provider.*ollama/);
+	});
+
+	it("EMB3: an empty embeddings model is rejected — the section must carry an identity", () => {
+		const root = stageConfRoot();
+		writeConf(root, `domains:\n  count: 6\n${VALID_LLM_YAML}embeddings:\n  provider: ollama\n  model: ""\n`);
+
+		// A provider named with no model is half a decision: the built transport
+		// would be ollama-in-shape and identity-less, so it rejects at read time
+		// like any other malformed seed.
+		expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': embeddings\.model/);
+	});
+
+	it("R1: readConf is the same reader getConf() delegates to — accept, absent and malformed", () => {
+		// Accept: the exported function reads the SAME file with the SAME result,
+		// because it is one function — `getConf()` delegates to it. Assertion is on
+		// equality of the two fresh reads.
+		const root = stageConfRoot();
+		expect(readConf(root)).toEqual(new ConfigLoader(root).getConf());
+
+		// Absent: `null` under both spellings.
+		expect(readConf(stageDomainsOnlyRoot())).toBeNull();
+
+		// Malformed: the SAME message, byte for byte, because there is no second
+		// authority for it — the aux process that reads with this export fails
+		// exactly the way the serving process would.
+		const broken = stageConfRoot();
+		writeConf(broken, "domains:\n  count: not-a-number\n" + VALID_LLM_YAML);
+		const loaderMessage = failMessage(() => new ConfigLoader(broken).getConf());
+		const standaloneMessage = failMessage(() => readConf(broken));
+		expect(loaderMessage).toMatch(/Invalid conf file '.*conf\.yaml': domains\.count/);
+		expect(standaloneMessage).toBe(loaderMessage);
 	});
 });
 

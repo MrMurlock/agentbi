@@ -44,7 +44,7 @@
 
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ConfigLoader, type Config, type ConfDefinition } from "config";
+import { type Config, type ConfDefinition, type ConfigLoader } from "config";
 import {
 	type CallBudget,
 	createCallBudget,
@@ -524,11 +524,19 @@ export async function boot(
 	};
 }
 
-/** The real dependencies, assembled from a resolved path set. Used only by `main.ts`. */
-export function realDeps(paths: ResolvedPaths, dataLayer: DataLayer): BootDeps {
+/**
+ * The real dependencies, assembled from a resolved path set. Used only by `main.ts`.
+ *
+ * The loader is a **parameter**, not a construction: `main.ts` owns the one
+ * `new ConfigLoader` site (G3's occurrence count) — the conf must be read there
+ * before the data layer opens — and hands the instance in, so `boot` re-reads
+ * through the same loader its caller already served from. Any second
+ * construction attempt anywhere else in `src/` goes G3-red, by design.
+ */
+export function realDeps(paths: ResolvedPaths, dataLayer: DataLayer, configLoader: ConfigLoader): BootDeps {
 	return {
 		dataLayer,
-		configLoader: new ConfigLoader(paths.root),
+		configLoader,
 		createLlm: (model: string) => createZenClient({ sessionId: createSessionId(), model }),
 	};
 }

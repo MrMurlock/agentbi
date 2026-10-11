@@ -243,6 +243,19 @@ export const LLM_PROVIDERS = ["zen", "google", "ollama"] as const;
 export type LlmProvider = (typeof LLM_PROVIDERS)[number];
 
 /**
+ * The embedding providers an embeddings section may name.
+ *
+ * Deliberately **not** `LLM_PROVIDERS`: provider that can route a chat role is
+ * not yet a provider this app can build an embedding transport for, so the
+ * allowed set is smaller, and a conf naming an unhere-capable provider rejects
+ * at read time — a typo cannot dress up as "unconfigured" and slip into the
+ * 86 MB default the chroma client would otherwise serve. When a second
+ * transport lands, one entry here and one builder branch is the whole change.
+ */
+export const EMBEDDING_PROVIDERS = ["ollama"] as const;
+export type EmbeddingProvider = (typeof EMBEDDING_PROVIDERS)[number];
+
+/**
  * One role's model identity: where the model lives and what it is called.
  *
  * Model identity is deliberately **the only thing that name carries**. The API
@@ -343,5 +356,20 @@ export const ConfDefinitionSchema = z.object({
 			message:
 				'llm.kpiGenerator.provider must be "zen": the generator has one transport (packages/kpi-generator/src/llm.ts)',
 		}),
+	/**
+	 * OPTIONAL, whole key optional: an embeddings section is an **opt-in** to
+	 * ollama-serving the RAG primitives. Absent means the chroma client's own
+	 * default embedding function applies — that fallback is a fact of the data
+	 * layer, not a default this schema fills in, and a required section here
+	 * would force the ~86 MB ONNX download on every fresh clone that omitted it
+	 * for good reason. Identity only, exactly like `llm:` above: the host is
+	 * infrastructure, not configuration.
+	 */
+	embeddings: z
+		.object({
+			provider: z.enum(EMBEDDING_PROVIDERS),
+			model: z.string().min(1),
+		})
+		.optional(),
 });
 export type ConfDefinition = z.infer<typeof ConfDefinitionSchema>;
