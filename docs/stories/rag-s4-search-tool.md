@@ -1,6 +1,6 @@
 # S4 — Domain subagents search the company context with one read-only `search_company_context` tool
 
-- Status: Ready
+- Status: Done (0dfe785)
 - Series: RAG & agent finishing (slices 1–7; this card covers slice 4 only)
 - Depends on: slice 3 (committed bb920b9 — `COMPANY_CONTEXT_COLLECTION`, the ingested corpus) and
   slice 2 (committed 9763389 — the conf-driven EF threaded into `openDataLayer`, which the tool

@@ -13,7 +13,7 @@ src/
 └── v2/
     ├── kernel/     # THE external seam: facade + types + ports + SQL safety
     ├── engines/    # adapters: duckdb/, chroma/, memory/ (test fakes)
-    ├── ingestion/  # parser registry (csv, xlsx) + document pipeline (pdf/txt/md)
+    ├── ingestion/  # parser registry (csv, xlsx) + document pipeline (pdf/txt/md/docx)
     ├── config/     # zod-validated config (defaults <- env <- overrides)
     └── testing/    # shared per-port contract suites
 ```
@@ -25,7 +25,8 @@ the root barrel is facade-centric. A public-surface test locks the barrel conten
 
 `DataIntegration` is flat and small: `initialize`, `ingest`, `ingestDocuments`,
 `filter`, `aggregate`, `join`, `sample`, `describe`, `catalog`, `probeQuery`,
-`query`, `read`, `resolve`, `executeScript`, `purge`, `healthCheck`, `close`. Everything
+`query`, `read`, `resolve`, `executeScript`, `purge`, `healthCheck`, `close`,
+`search` (document search). Everything
 else (types, config, ports, adapters) is public only as far as injection and error
 handling require. Internal SQL builders and id helpers do not leak.
 
@@ -74,7 +75,7 @@ and the memory test engines.
 | Port | Default adapter | Test adapter |
 |---|---|---|
 | `StructuredStore` | DuckDB (single persistent connection, bulk inserts, parameterized introspection) | in-memory fake with SQL recording |
-| `VectorStore` | Chroma (`upsert`, custom-or-default embedding function) | in-memory fake with deterministic scoring |
+| `VectorStore` | Chroma (`upsert` + `deleteDocuments` (delete-by-where, used by `replaceSource`), custom-or-default embedding function) | in-memory fake with deterministic scoring |
 | `LineageStore` | metadata tables inside the DuckDB file (one durable artifact) | in-memory map |
 
 Every adapter must pass the shared contract suite for its port (`v2/testing/`) —

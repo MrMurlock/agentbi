@@ -29,8 +29,9 @@
  * a missing file and needs no directory to exist, so a fresh clone that has not
  * authored `conf.yaml` fails the boot without leaving a layer root behind —
  * there is nothing to regenerate into, because there is no model to generate
- * with either. `conf.yaml` is gitignored, so a fresh clone must always author it
- * first; that is the card's stated cost, and this guard is where it is charged.
+ * with either. `conf.yaml` ships tracked (the whole layer is, since 73f6306),
+ * so a fresh clone boots as-is; the guard's charge is now a missing/corrupted
+ * file only, and that is where it is charged.
  *
  * **`deps` is required and nothing inside this function has a default.** A boot
  * that defaulted its own data layer or loader would construct a real one

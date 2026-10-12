@@ -1,6 +1,6 @@
 # Agent runtime S3 — the orchestrator, per-domain subagents, and git-tracked prompt files
 
-- Status: Shaping
+- Status: Done (1d32acf)
 - Classification: **architectural.** deepagents' `createDeepAgent` orchestrator + one `SubAgent` per
   domain, built ONCE at startup; prompts leave hardcoded strings and become **git-tracked template
   files** loaded via Bun text imports. Simplified by user directive (shape v7): `ask()` returns the
@@ -179,23 +179,34 @@ function lastAiText(state: { messages: Array<{ getType: () => string; text?: str
 ```
 
 ```ts
-// apps/server/src/agents/domain-subagents.ts (illustrative; changed lines only — per v5 sweep (a))
+// apps/server/src/agents/domain-subagents.ts (illustrative; updated since S4 to
+// the DELIVERED shape: the keyed `toolByName` map compile-checked against
+// `DOMAIN_TOOL_NAMES` — this card's original snippet showed a positional
+// six-array with a false "compile-checked six" comment; rag-s4 extends the
+// registry to seven names)
 const shared = makeKpiTools(configLoader, dataLayer, options);
+const sharedContext = makeContextTools(dataLayer);
 return cfg.domains.map((domain: DomainDefinition) => {
-	const kpis = cfg.kpis.filter((k) => k.domain === domain.id);
-	const tools = [
-		shared.makeListKpis(domain.id), // bound per subagent — the ONLY domain-scoped tool
-		shared.getKpi,                  // executes ANY KPI id (not domain-locked)
-		shared.describeReference,
-		shared.readReference,
-		shared.operateReference,
-		shared.describeDatabase,
-	]; // literal array: compile-checked six
+	const kpis = kpisByDomain.get(domain.id) ?? [];
+	// A missing or typo'd key is a missing/excess-property compile error, not a
+	// silent capability leak — and REGISTRY order is the records order, so the
+	// pinned `DOMAIN_TOOL_NAMES` order IS the authority, not a second list beside it.
+	const toolByName = {
+		get_kpi: shared.getKpi,
+		describe_reference: shared.describeReference,
+		read_reference: shared.readReference,
+		operate_reference: shared.operateReference,
+		describe_database: shared.describeDatabase,
+		search_company_context: sharedContext.searchCompanyContext,
+		// list_kpis is bound per subagent — the ONLY value that differs between domains:
+		list_kpis: shared.makeListKpis(domain.id),
+	} satisfies Record<DomainToolName, KpiTool<unknown>>;
+	const records = DOMAIN_TOOL_NAMES.map((name) => toolByName[name]);
 	return {
 		name: `domain-${domain.id}`, // deepagents-safe; what the task tool's model selects by
 		description: `${domain.name}: ${domain.description}`,
 		systemPrompt: subagentPrompt(domain, kpis),   // FILE template + code substitution
-		tools,
+		tools: records.map(asLangChainTool) as SubAgent["tools"],
 		model, // per-conf "subagents" role — orchestrator and subagents MAY differ
 	} satisfies SubAgent;
 });

@@ -7,7 +7,7 @@ base data persists immutably in the DuckDB database file.
 
 - **Structured data** (DuckDB): ingest CSV/Excel, filter/aggregate/join/sample,
   describe, run parameterized SQL, read small results in one call.
-- **Documents** (Chroma): ingest PDF/TXT/MD as embedded chunks, semantic search.
+- **Documents** (Chroma): ingest PDF/TXT/MD/DOCX as embedded chunks, semantic search.
 - **Deterministic references**: derived ids are content hashes — the same derivation
   always collapses onto the same reference, and ids cited in old conversations
   resolve to the same dataset after a restart.
@@ -65,6 +65,10 @@ const probe = await data.probeQuery(
 // Documents
 await data.ingestDocuments({ type: "pdf", path: "./report.pdf" }, { collection: "reports" });
 const hits = await data.search("reports", "quarterly revenue", { nResults: 5 });
+// an unknown collection REJECTS (`OperationError: Unknown collection "…"`) —
+// it is never silently created by a search
+// re-ingest one source cleanly: replaceSource removes that source's chunks first
+await data.ingestDocuments({ type: "pdf", path: "./report.pdf" }, { collection: "reports", replaceSource: true });
 
 // Restart-proof references: an id from a previous run resolves again
 const restored = await data.resolve(byRegion.id); // rebuilds views from lineage
@@ -91,6 +95,8 @@ Engines and the lineage store are injectable via `engines` options for testing
 ## Testing
 
 ```bash
-bun test            # kernel + parser suites; no docker needed
+bun test            # kernel + parser suites + the Chroma integration file (it
+                    # probes the heartbeat first and describe.skip-s everything
+                    # when Chroma is down) — no docker needed either way
 bun run check-types # strict TypeScript (strict + noUncheckedIndexedAccess)
 ```

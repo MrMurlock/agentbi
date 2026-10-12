@@ -128,10 +128,11 @@ describe("write_report — the composed filename", () => {
 	});
 
 	test("hostile titles resolve to ONE flat file inside the reports dir — no traversal by construction", async () => {
-		const reportsDir = freshDir();		for (const title of ["../../.env", "/etc/passwd", "..\\windows", "。、日本語"]) {
+		const reportsDir = freshDir();
+		for (const title of ["../../.env", "/etc/passwd", "..\\windows", "。、日本語"]) {
 			const path = pathOf(await outcome(reportsDir, { title, reportClass: "ejecutivo", content: "x" }));
 			// One flat file, by the fallback slug, strictly inside the root — no
-			///`..` survives the composition, so no parent could ever be named.
+			// `..` survives the composition, so no parent could ever be named.
 			expect(inside(path, reportsDir)).toBe(true);
 			expect(path.includes("..")).toBe(false);
 			expect(basename(path)).toMatch(new RegExp(`^ejecutivo-.+-${FIXED_STAMP}\\.md$`));

@@ -100,6 +100,11 @@ const refs = await data.ingestDocuments(
 	{ collection: "reports", chunkSize: 800, chunkOverlap: 150 },
 );
 const hits = await data.search("reports", "quarterly revenue", { nResults: 5 });
+// An unknown collection REJECTS instead of being silently created:
+//   await data.search("absent", …)  →  OperationError: Unknown collection "absent"
+// Re-ingesting one source removes that source's earlier chunks first.
+// Each file becomes its own replace identity:
+await data.ingestDocuments({ type: "pdf", path: "./reports/q3.pdf" }, { collection: "reports", replaceSource: true });
 ```
 
 ## 7. Injecting engines for testing (no infra)

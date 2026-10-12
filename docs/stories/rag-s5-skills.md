@@ -1,6 +1,6 @@
 # S5 — The agent runtime gains a skills seam: the tracked skills tree, one read-only `FilesystemBackend`, and analysis skills on the domain subagents
 
-- Status: Ready
+- Status: Done (03dc153)
 - Series: RAG & agent finishing (slices 1–7; this card covers slice 5 only)
 - Depends on: S4 (committed 0dfe785 — the seven-tool domain subagent surface, keyed `toolByName`, the
   `subagent.md` line). Spec source: `apps/server/README.md:86-100` (the `## Skills` tree, user-authored,

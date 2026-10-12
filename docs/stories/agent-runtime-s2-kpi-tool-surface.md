@@ -1,6 +1,6 @@
 # Agent runtime S2 — the reference-native KPI tool surface: one merged `operate_reference`, `describe_database`, and the binder export
 
-- Status: Shaping
+- Status: Done (8cbb589)
 - Classification: **structural.** `packages/data-integration` gains ONE conscious surface extension
   (the named→positional binder + a SELECT guard, both already exercised by its own probe path);
   `apps/server` gains the read-only, reference-native tool set its subagents will carry. Series

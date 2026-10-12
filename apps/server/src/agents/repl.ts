@@ -23,7 +23,6 @@
  */
 
 import type { AgentRuntime } from "./agent-runtime";
-import { ToolSurfaceError } from "./tools";
 
 /** The two channels the loop sees. `read` is an async iterable of input lines (readline in production). */
 export interface ReplIo {

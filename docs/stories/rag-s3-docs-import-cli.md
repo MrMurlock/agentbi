@@ -1,6 +1,6 @@
 # S3 — The operator imports the company-context corpus with one `bun run db:docs:import`
 
-- Status: Ready
+- Status: Done (bb920b9)
 - Series: RAG & agent finishing (slices 1–7; this card covers slice 3 only)
 - Depends on: slice 1 (committed 3c38eac — `replaceSource`, the `source` stamp, `deleteDocuments`) and slice 2 (committed 9763389 — `readConf`, `buildEmbeddingFunction`, the threading S4 inherits).
 

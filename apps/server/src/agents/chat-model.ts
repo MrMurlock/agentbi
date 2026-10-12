@@ -1,11 +1,12 @@
 /**
  * The role→model identity, and the one provider→class map in the repository.
  *
- * **Construction only, and deliberately no more.** Nothing in the agent graph
- * runs yet; the orchestrator (S3) and the tool surface (S2) call these two
- * functions when they arrive. What this file owns NOW is the decision both
- * slices would otherwise make silently: there is exactly **one** place where a
- * provider string becomes a chat-model class, and one place where a conf section
+ * **Construction only, and deliberately no more.** The orchestrator and the tool surface have
+ * long since arrived (S3/S2) and now build at startup — the orchestrator, the subagents
+ * and, since the redactor, the reportWriter: THREE roles construct from these two functions
+ * in `main.ts`. What this file owns is the decision they would otherwise make silently:
+ * there is exactly **one** place where a provider string becomes a chat-model class, and one
+ * place where a conf section
  * without credentials becomes a usable client.
  *
  * **Fail-loud placement.** `roleModel` throws on an unreadable conf, and

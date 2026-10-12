@@ -1,6 +1,6 @@
 # S1 — The data layer ingests .md / .pdf / .docx and re-import replaces one source's chunks
 
-- Status: Ready
+- Status: Done (3c38eac)
 - Series: RAG & agent finishing (slices 1–7; this card covers slice 1 only)
 
 ## Outcome

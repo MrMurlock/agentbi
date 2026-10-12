@@ -1,6 +1,6 @@
 # Agent runtime S1 — the two-rung boot ladder, a required `conf.yaml llm:` section, and the pre-provisioned catalogue
 
-- Status: Shaping
+- Status: Done (d46639d)
 - Classification: **architectural.** Boot becomes an independent two-rung ladder (Stage A = the
   catalogue's fallback rung; Stage B = KPI generation), the domain catalogue becomes tracked,
   hand-authored YAML, and LLM model identities move from env guesses into a required, fail-loud

@@ -519,10 +519,10 @@ describe("chroma engine: deleteDocuments and search parity (stub client)", () =>
 		);
 		try {
 			await expect(engine.search("absent", "query", {})).rejects.toBeInstanceOf(OperationError);
-		// The exact template both engines reject a missing collection with — the
-		// tool the app keys to (rag-s4) rides THIS string; a paraphrase would
-		// silently break that key.
-		await expect(engine.search("absent", "query", {})).rejects.toThrow(/Unknown collection "absent"/);
+			// The exact template both engines reject a missing collection with — the
+			// tool the app keys to (rag-s4) rides THIS string; a paraphrase would
+			// silently break that key.
+			await expect(engine.search("absent", "query", {})).rejects.toThrow(/Unknown collection "absent"/);
 			await expect(engine.addDocuments("absent", [{ content: "creates here" }])).resolves.toHaveLength(1);
 			// After addDocuments resolved the collection, search on it no longer rejects.
 			await expect(engine.search("absent", "creates", {})).resolves.toHaveProperty("hits");

@@ -11,8 +11,9 @@ server; a hono `POST /ask` wrap over the same contract is a future slice.
 bun install
 bun run infra:start        # postgres + chromadb (+ ollama with an NVIDIA GPU)
 
-# Before the first boot: author the boot config (gitignored, REQUIRED).
-# The guard reads it before creating anything, so a missing copy fails loud.
+# The boot config is REQUIRED and ships tracked (`config/kpis/conf.yaml`) on a
+# fresh clone; use the example as the copy source for NEW installs. The guard
+# reads it before creating anything, so a missing copy still fails loud.
 cp config.example/conf.example.yaml config/kpis/conf.yaml
 $EDITOR config/kpis/conf.yaml
 cp .example_env .env && $EDITOR .env   # keys: OPENCODE_API_KEY (zen),
@@ -58,9 +59,13 @@ src/
   import-ops.ts   # the operational import (src/scripts/ is its CLI)
   agents/
     agent-runtime.ts   # createAgentRuntime: deepagents orchestrator + MemorySaver
-    domain-subagents.ts# one SubAgent per committed domain, six tools each
+    domain-subagents.ts# one SubAgent per committed domain, 7 tools each (keyed
+                       # toolByName checked against DOMAIN_TOOL_NAMES)
+    redactor.ts        # the report-writing subagent: write_report ONLY
     chat-model.ts      # conf llm roles → provider map (zen/google/ollama)
-    tools/             # the six read-only reference-native KPI tools
+    tools/             # the six read-only reference-native KPI tools +
+                       # search_company_context + write_report
+    skills/            # tracked skill groups: analysis (domains), reporting (redactor)
     prompts/           # tracked .md templates + the binding (prompts-binding.ts)
     repl.ts            # the interactive loop / --ask (injected IO)
     stdio.ts           # the real IO binding (readline over stdin)
@@ -75,8 +80,10 @@ their own packages (`config`, `kpi-generator`, `data-integration`).
 ## Testing
 
 ```bash
-bun --filter=server run test  # 11 suites, no infra; boot tests use a real DuckDB
-bun run check-types           # fails on the repo-wide pre-existing pdf-parse error
+bun --filter=server run test  # 19 suites, no network; boot tests use a real
+                              # DuckDB; the embeddings integration suite skips
+                              # gracefully when ChromaDB is down
+bun run check-types           # green for all four packages
 ```
 
 Long form: `../../docs/CONTEXT.md`, `../../docs/stories/` (the agent-runtime

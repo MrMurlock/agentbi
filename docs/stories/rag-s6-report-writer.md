@@ -1,6 +1,6 @@
 # S6 — The agent can DELIVER: one `redactor` subagent writes class-procedured reports as `.md` files behind an app-owned `write_report` tool, to an operator-configurable reports directory
 
-- Status: Ready
+- Status: Done (37be9a8)
 - Series: RAG & agent finishing (slices 1–7; this card covers slice 6 only)
 - Depends on: S5 (committed 03dc153 — the skills seam, the tracked `reporting/*` group, the inherited
   deny-write), S4 (0dfe785 — the seven-tool surface and `parseToolInput` exported), S3 (bb920b9 — the

@@ -1,6 +1,6 @@
 # Agent runtime S4 — the REPL entry point, main.ts composition, and the docs ledger
 
-- Status: Shaping
+- Status: Done (308ec8c)
 - Classification: **structural.** The runtime becomes reachable by a human, and the repository's
   prose matches the machine. Series **S1→S4** — depends on S3's runtime; closes the series. This is
   the slice that owns every **AGENTS.md / docs cross-update** the series needs (per the series'

@@ -1,12 +1,12 @@
 # =============================================================================
 # AgentBI's boot configuration — COPY ME BEFORE THE FIRST BOOT.
 #
-# This file is an EXAMPLE. Copy it to `apps/server/config/kpis/conf.yaml`
-# (or to whatever CONFIG_ROOT names, see apps/server/.example_env) before
-# `bun run start`: the root's own conf.yaml is gitignored (it is operator
-# content, not an artefact), and the boot guard reads it BEFORE anything is
-# created — a missing or malformed copy fails the boot naming the missing
-# section, and no directory is created.
+# This file is an EXAMPLE — the copy-me source of truth for NEW installs
+# (e.g. a custom CONFIG_ROOT). The shipped root's own conf.yaml is tracked,
+# like the whole metric layer (`apps/server/config/kpis/`), so a fresh clone
+# boots as-is without copying anything here. Either way, the boot guard reads
+# the conf BEFORE anything is created — a missing or malformed copy fails the
+# boot naming the missing section, and no directory is created.
 # =============================================================================
 
 domains:

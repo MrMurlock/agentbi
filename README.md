@@ -13,8 +13,10 @@ app's REPL.
   domain catalogue over machine-written KPI files, one per KPI, parameterized
   SQL per KPI.
 - **The agent layer** (`apps/server/src/agents/`): a `deepagents` orchestrator
-  plus one subagent per catalogue domain, each carrying six read-only,
-  reference-native KPI tools; prompts are tracked `.md` templates.
+  plus one subagent per catalogue domain, each carrying the six read-only
+  reference-native KPI tools plus `search_company_context`; a redactor subagent
+  writes reports (`write_report`). Skills: tracked `skills/{analysis,reporting}`
+  groups. Prompts are tracked `.md` templates.
 - **The entry point**: the server's REPL (`bun run start`), or a one-shot
   `bun run start -- --ask "<question>"`. No HTTP server yet.
 
@@ -24,12 +26,14 @@ app's REPL.
 bun install
 bun run infra:start                       # postgres + chromadb (+ ollama, NVIDIA GPU)
 
-# Author the REQUIRED boot config (gitignored; its guard fails before mkdir):
+# Configure the boot config (REQUIRED; ships tracked on a fresh clone — the
+# example is the copy source for NEW installs; its guard fails before mkdir):
 cp apps/server/config.example/conf.example.yaml apps/server/config/kpis/conf.yaml
 $EDITOR apps/server/config/kpis/conf.yaml
 cp apps/server/.example_env apps/server/.env && $EDITOR apps/server/.env
 
 bun run db:ops:import                     # operational data into DuckDB (optional)
+bun run db:docs:import                    # company-context docs into Chroma (RAG)
 
 cd apps/server
 bun run start                             # interactive REPL session
@@ -48,7 +52,7 @@ regenerate the whole layer). Both are `bun run start --` flags.
 - `packages/kpi-generator/` — the metric layer's LLM half (Stage A catalogue
   fallback + Stage B KPI generation).
 - `packages/data-integration/` — the agent-agnostic dataset-checkpoint data
-  layer (DuckDB + ChromaDB).
+  layer (DuckDB + ChromaDB), incl. the company-context RAG import.
 - `docs/` — project knowledge: `CONTEXT.md`, `adr/`, `specs/`, `stories/`
   (delivery cards incl. the agent-runtime series S1–S4), `research/`.
 
