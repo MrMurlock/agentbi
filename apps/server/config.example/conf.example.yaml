@@ -57,10 +57,10 @@ llm:
     provider: zen
     model: <zen-model-id>
   reportWriter:
-    # Future slice's identity, declared now so that slice changes data, not
-    # schema. Validated here exactly like the other roles.
-    provider: google
-    model: <google-model-id>
+    # The report-writer subagent's model, built at STARTUP alongside the other
+    # roles (its key is read the same way as the other roles, eagerly).
+    provider: zen
+    model: <zen-model-id>
 
 # OPTIONAL whole key — an opt-in. Commented out because embeddinggemma-2 must be
 # pulled on the ollama this section names before it is worth anything: present,
@@ -85,3 +85,15 @@ llm:
 # embeddings:
 #   provider: ollama
 #   model: embeddinggemma-2
+
+# OPTIONAL whole key — where the `redactor` subagent's write_report tool
+# delivers the .md reports it composes. The directory IS the frontend's future
+# integration point: it reads the folder directly (no listing/read-back tool
+# exists). Absent, the derived default applies: `apps/server/reports`
+# (`apps/server/src/resolve-paths.ts` is the app's one statement of where
+# things are). Present, the `path` REPLACES it — an ABSOLUTE value verbatim,
+# a relative one against the process's cwd. Reported artifacts are generated
+# user deliverables and stay untracked either way (apps/server/.gitignore).
+#
+# reports:
+#   path: /srv/agentbi/reportes

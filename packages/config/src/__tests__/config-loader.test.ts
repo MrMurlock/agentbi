@@ -1055,6 +1055,34 @@ describe("conf.yaml", () => {
 		expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': embeddings\.model/);
 	});
 
+	it("REP1: an optional reports section parses and comes back — and absence stays valid", () => {
+		// Absence first: it is the default for every conf in this suite (the
+		// committed fixture omits it), so a conf without the reports key still
+		// reads back valid — and the app composes the resolver's own default.
+		expect(new ConfigLoader(stageConfRoot()).getConf()).toEqual(
+			expect.objectContaining({ domains: { count: 6 }, llm: VALID_LLM }),
+		);
+
+		// Present: read verbatim, carried by name — the location the operator
+		// wrote, not one a reader normalized or resolved against the process.
+		const root = stageConfRoot();
+		writeConf(
+			root,
+			`domains:\n  count: 6\n${VALID_LLM_YAML}reports:\n  path: /var/agentbi/reportes\n`,
+		);
+		expect(new ConfigLoader(root).getConf()?.reports).toEqual({ path: "/var/agentbi/reportes" });
+	});
+
+	it("REP2: a non-string reports path is rejected, naming the dotted field", () => {
+		const root = stageConfRoot();
+		writeConf(root, `domains:\n  count: 6\n${VALID_LLM_YAML}reports:\n  path: 42\n`);
+
+		// A location must be a location: a number is a typo, and a path an agent
+		// will really write into cannot be guessed, so it rejects naming
+		// `reports.path` at read time like every other malformed section.
+		expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': reports\.path/);
+	});
+
 	it("R1: readConf is the same reader getConf() delegates to — accept, absent and malformed", () => {
 		// Accept: the exported function reads the SAME file with the SAME result,
 		// because it is one function — `getConf()` delegates to it. Assertion is on

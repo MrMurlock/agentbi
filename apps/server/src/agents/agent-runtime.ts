@@ -35,7 +35,8 @@
  * git-tracked tree is not an outage. The warn is stderr, before the REPL.
  *
  * **Models are the conf roles, injected.** `models.orchestrator` drives the
- * top-level agent, `models.subagents` every domain subagent; the two MAY be
+ * top-level agent, `models.subagents` every domain subagent, and
+ * `models.reportWriter` the redactor (S6: the writer role) — the three MAY be
  * different instances/providers, decided by the caller reading conf's
  * `llm.*` — a missing key fails in chat-model's construction (S1).
  *
@@ -53,6 +54,7 @@ import type { BaseLanguageModel } from "@langchain/core/language_models/base";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { ConfigLoader } from "config";
 import { buildDomainSubagentSpecs } from "./domain-subagents";
+import { buildRedactorSpec } from "./redactor";
 import { kpiDigest, orchestratorPrompt } from "./prompts-binding";
 import { type MakeKpiToolsOptions, ToolSurfaceError } from "./tools";
 import type { DataLayer } from "../data-access";
@@ -66,7 +68,20 @@ export interface AgentRuntimeDeps {
 	models: {
 		orchestrator: BaseLanguageModel;
 		subagents: BaseLanguageModel;
+		/**
+		 * The redactor's conf role (`llm.reportWriter`) — REQUIRED: its spec
+		 * holds a construction-time reference, so the instance must exist by
+		 * startup.
+		 */
+		reportWriter: BaseLanguageModel;
 	};
+	/**
+	 * The resolved reports directory `write_report` delivers into — the
+	 * resolver's derived default with the operator's conf `reports:` override
+	 * already applied (`src/reports-dir.ts`). The runtime owns nothing about
+	 * WHERE that is; it just hands the one path to the redactor's tool.
+	 */
+	reportsDir: string;
 	/** S2's registration-only seam, handed straight through to the tool surface. */
 	allowNativeSql?: boolean;
 	/**
@@ -105,7 +120,11 @@ export function lastAiText(state: { messages: BaseMessage[] }): string {
 	return "";
 }
 
-/** The deepagents-relative skill group the doers carry — after the skills root, this is runtime knowledge. S6's redactor adds its group here, later. */
+/**
+ * The deepagents-relative skill group the domain doers carry — after the skills
+ * root, this is runtime knowledge. The redactor's `/reporting/` group is its own
+ * module's constant (`redactor.ts`).
+ */
 const DOMAIN_SKILL_SOURCES = ["/analysis/"] as const;
 
 /**
@@ -149,6 +168,11 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 		// `/analysis/` is OUR constant surfaced only when the seam is wired.
 		deps.skills ? DOMAIN_SKILL_SOURCES : undefined,
 	);
+	// The redactor is born OUTSIDE the domain registry — not a domain, not a
+	// `DOMAIN_TOOL_NAMES` member — and joins the delegation list beside it: its
+	// ONE tool writes into the injected reports dir, its skills group is the
+	// agent layer's `/reporting/`, and its model is the caller's third role.
+	subagents.push(buildRedactorSpec({ model: deps.models.reportWriter, reportsDir: deps.reportsDir }));
 	const agent: DeepAgent = createDeepAgent({
 		model: deps.models.orchestrator,
 		subagents,

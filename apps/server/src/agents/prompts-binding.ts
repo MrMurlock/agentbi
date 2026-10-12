@@ -12,6 +12,7 @@
 import type { DomainDefinition, KPIDefinition } from "config";
 import orchestratorTemplate from "./prompts/orchestrator.md" with { type: "text" };
 import subagentTemplate from "./prompts/subagent.md" with { type: "text" };
+import reportWriterTemplate from "./prompts/report-writer.md" with { type: "text" };
 
 /**
  * The orchestrator's prompt: the template plus the real domain table, one row
@@ -46,4 +47,19 @@ export function subagentPrompt(domain: DomainDefinition, kpis: KPIDefinition[]):
 		.replaceAll("{{ domainId }}", domain.id)
 		.replaceAll("{{ domainResponsibility }}", domain.responsibility)
 		.replaceAll("{{ kpiDigest }}", kpiDigest(kpis));
+}
+
+/**
+ * The redactor's prompt: the authored template, bound as-is.
+ *
+ * There is deliberately NO placeholder, because nothing here is
+ * per-construction: the analyses arrive inside the orchestrator's task
+ * description, and the class procedures live in the `/reporting/` skills,
+ * whose names the redactor's SkillsMiddleware block already lists — a
+ * domain-style digest would duplicate data the task carries. The
+ * load/substitution machinery stays the seam: a token that ever earns a value
+ * adds one `replaceAll` line here, nothing else.
+ */
+export function reportWriterPrompt(): string {
+	return reportWriterTemplate;
 }

@@ -12,7 +12,11 @@
  * Order of key reads: `boot` reads an LLM key **lazily** (`createLlm` only
  * inside a stage that runs), so a generating-free boot needs none; the agent
  * roles read their conf-declared keys **eagerly here, AFTER boot** via
- * `createChatModel`, and a missing key fails naming it. The REPL is the
+ * `createChatModel` — now THREE roles (orchestrator, subagents, and, since S6,
+ * the redactor's `reportWriter`) — and a missing key fails naming it. The
+ * eager read includes the reportWriter role too, as an accepted posture
+ * change (S6): the redactor's spec holds a construction-time reference, so
+ * its model must exist at startup regardless. The REPL is the
  * user-facing entry point until a web UI exists (no route is wired; the hono
  * `POST /ask` wrap is a future slice over the same `ask()` contract).
  */
@@ -22,6 +26,7 @@ import { boot, realDeps } from "./boot";
 import { openDataLayer } from "./data-access";
 import { resolvePaths } from "./resolve-paths";
 import { buildEmbeddingFunction } from "./embeddings";
+import { resolveReportsDir } from "./reports-dir";
 import { createAgentRuntime } from "./agents/agent-runtime";
 import { roleModel, createChatModel } from "./agents/chat-model";
 import { oneShotQuestion, runRepl } from "./agents/repl";
@@ -51,12 +56,18 @@ const runtime = await createAgentRuntime({
 	dataLayer,
 	models: {
 		orchestrator: createChatModel(roleModel(result.config.conf, "orchestrator")),
-		// boot's guard makes the null-throw unreachable for both roles.
+		// boot's guard makes the null-throw unreachable for every role here.
 		subagents: createChatModel(roleModel(result.config.conf, "subagents")),
+		reportWriter: createChatModel(roleModel(result.config.conf, "reportWriter")),
 	},
+	// The redactor's write root: the resolver's derived default, with an
+	// operator's optional conf `reports:` override composed here — the same
+	// kind of conf-read composition as `buildEmbeddingFunction(conf)` above.
+	reportsDir: resolveReportsDir(result.config.conf, paths.reports),
 	// The tracked skills tree, ONE root path — the runtime owns the backend,
-	// the permissions and the `/analysis/` group convention; main never names
-	// deepagents-relative paths (the S3 boundary, held).
+	// the permissions and the group conventions (`/analysis/` domains,
+	// `/reporting/` redactor); main never names deepagents-relative paths (the
+	// S3 boundary, held).
 	skills: paths.skills,
 });
 

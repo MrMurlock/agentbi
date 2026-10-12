@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DomainDefinition, KPIDefinition } from "config";
 import { describe, expect, test } from "bun:test";
-import { EMPTY_KPI_DIGEST, orchestratorPrompt, subagentPrompt } from "../prompts-binding";
+import { EMPTY_KPI_DIGEST, orchestratorPrompt, reportWriterPrompt, subagentPrompt } from "../prompts-binding";
 
 /** A domain definition, the smallest valid shape. */
 function domain(id: string, name: string, responsibility: string): DomainDefinition {
@@ -41,12 +41,23 @@ describe("the tracked prompt files", () => {
 		}
 	});
 
-	test("the seeded report-writer file is loaded nowhere: it still holds its placeholder", () => {
-		// The pre-provision is the FILE plus the conf role; its slice authors both
-		// content and loading. The placeholder's survival is the observable of
-		// not being loaded — the binding never replaced anything in it.
-		const seeded = readFileSync(resolve(import.meta.dir, "..", "prompts", "report-writer.md"), "utf-8");
-		expect(seeded).toContain("{{ placeholder }}");
+	test("the constructed report-writer prompt is the AUTHORED template, bound and token-free", () => {
+		// S6 authored the seeded stub. The binding is a no-placeholder one BY
+		// DESIGN: the analyses arrive per-task, and the class procedures live in
+		// the `/reporting/` skills the spec names — nothing is per-construction.
+		const prompt = reportWriterPrompt();
+
+		// The identity line and the tool the redactor owns.
+		expect(prompt).toContain("análisis y evaluaciones ya producidos");
+		expect(prompt).toContain("write_report");
+		// A REAL shipped path, not a plausible-sounding one: a pin on a literal
+		// wrong path (like `/reporting/ejecutivo/`) would be indistinguishably green.
+		expect(prompt).toContain("/reporting/reporte-ejecutivo/");
+		// The two-armed contract: the write once it can, the refusal when it cannot.
+		expect(prompt).toContain("EXACTAMENTE una vez");
+		expect(prompt).toContain("NO llames a write_report");
+		// Token-free by design, not accidentally.
+		expect(prompt).not.toContain("{{");
 	});
 
 	test("the constructed orchestrator prompt carries the real domain table and no unresolved token", () => {

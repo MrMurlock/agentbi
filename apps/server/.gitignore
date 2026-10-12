@@ -39,3 +39,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # rather than a bare `config/` directory rule, because git does not descend into
 # an ignored directory to re-include its children.
 config/kpis/layer.bak
+
+# Reports the redactor's write_report tool delivers (.md files the future
+# frontend will render): generated user deliverables, like the layer above.
+reports/

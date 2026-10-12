@@ -25,6 +25,7 @@ export {
 	withToolError,
 } from "./errors";
 export { makeContextTools } from "./context-tools";
+export { makeReportTools, type MakeReportToolsOptions, REPORT_CLASSES, type ReportInput, ReportInputSchema } from "./report-tools";
 export {
 	type DescribeDatabaseInput,
 	DescribeDatabaseInputSchema,

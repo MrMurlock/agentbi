@@ -255,6 +255,24 @@ export interface AgentRtHarness {
 	runtime: AgentRuntime;
 	orchestrator: ScriptedChatModel;
 	subagents: ScriptedChatModel;
+	reportWriter: ScriptedChatModel;
+	/** The DEFAULTED temp reports dir the redactor's `write_report` tool writes into. */
+	reportsDir: string;
+}
+
+/**
+ * The harness handlers. `reportWriter` (the redactor's role model) is
+ * DEFAULTED to a trivial responder and `skills` stays optional — so the
+ * pre-existing call sites (agent-runtime + skills-wiring suites) go untouched,
+ * and only the redactor suite passes the explicit overrides.
+ */
+export interface AgentRtHarnessOptions {
+	orchestrator: ScriptedResponder;
+	subagents: ScriptedResponder;
+	/** DEFAULTED: a trivial reply keeps the 12 pre-existing call sites untouched-green. */
+	reportWriter?: ScriptedResponder;
+	/** The same optional root the S5 seam takes: present → wired, absent → today's option bag. */
+	skills?: string;
 }
 
 /**
@@ -262,13 +280,10 @@ export interface AgentRtHarness {
  * (unused) memory data layer behind the S2 tool surface, and the injected
  * conf roles — the whole composition offline. `skills` (optional, default
  * none) is the same optional root the S5 seam takes: present → wired, absent →
- * today's option bag.
+ * today's option bag. `reportsDir` defaults to a fresh temp dir (cleaned with
+ * the harness's other dirs), because the runtime's deps require the path.
  */
-export async function agentRtHarness(handlers: {
-	orchestrator: ScriptedResponder;
-	subagents: ScriptedResponder;
-	skills?: string;
-}): Promise<AgentRtHarness> {
+export async function agentRtHarness(handlers: AgentRtHarnessOptions): Promise<AgentRtHarness> {
 	const root = writeConfigRoot();
 	const loader = new Loader(root);
 	const dataLayer = new DataIntegration({
@@ -282,11 +297,19 @@ export async function agentRtHarness(handlers: {
 		role: "subagents",
 		respond: handlers.subagents,
 	});
+	const reportWriter = new ScriptedChatModel({
+		role: "reportWriter",
+		// The default: a trivial responder. A call site that never touches the
+		// redactor pays nothing, and the redactor suite's pins pass explicit ones.
+		respond: handlers.reportWriter ?? ((): ScriptedTurn => "reporte listo"),
+	});
+	const reportsDir = tempDir("rt-reports-");
 	const runtime = await createAgentRuntime({
 		configLoader: loader,
 		dataLayer,
-		models: { orchestrator, subagents },
+		models: { orchestrator, subagents, reportWriter },
+		reportsDir,
 		skills: handlers.skills,
 	});
-	return { root, loader, runtime, orchestrator, subagents };
+	return { root, loader, runtime, orchestrator, subagents, reportWriter, reportsDir };
 }

@@ -349,7 +349,7 @@ export const ConfDefinitionSchema = z.object({
 			subagents: LlmRoleSchema,
 			/** zen only: the generator has one transport (packages/kpi-generator/src/llm.ts). */
 			kpiGenerator: LlmRoleSchema,
-			/** Declared now so the future report slice changes data, not schema. */
+			/** Consumed by the redactor subagent's spec (src/agents/redactor.ts) — S6 built it and its eager model read. */
 			reportWriter: LlmRoleSchema,
 		})
 		.refine((llm) => llm.kpiGenerator.provider === "zen", {
@@ -369,6 +369,21 @@ export const ConfDefinitionSchema = z.object({
 		.object({
 			provider: z.enum(EMBEDDING_PROVIDERS),
 			model: z.string().min(1),
+		})
+		.optional(),
+	/**
+	 * OPTIONAL whole key — where the agent layer's `write_report` tool delivers
+	 * the `.md` reports it writes. Absent means the resolver's derived default
+	 * applies (`<base>/reports`, `apps/server/src/resolve-paths.ts` — the app's
+	 * one statement of where things are); present, the `path` REPLACES it: an
+	 * absolute value verbatim, a relative one against the process cwd — the
+	 * taken-verbatim contract every operator-given path keeps (the composition
+	 * lives in the app, `src/reports-dir.ts`, which is also the only reader).
+	 * Identity only, like `llm:` above: this names a location, never a permission.
+	 */
+	reports: z
+		.object({
+			path: z.string().min(1),
 		})
 		.optional(),
 });

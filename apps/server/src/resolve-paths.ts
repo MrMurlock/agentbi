@@ -1,7 +1,7 @@
 /**
  * Where everything this app reads and writes lives.
  *
- * One function, six answers. Before this module the app had *three* answers to
+ * One function, seven answers. Before this module the app had *three* answers to
  * "where is it": `config-path.ts` for the metric-layer root, a relative
  * `./data_example/…` literal inside the composition for the import inputs, and
  * `data-integration`'s own `DUCKDB_PATH`-or-`./data/bi.db` schema default for
@@ -57,6 +57,16 @@ export interface ResolvedPaths {
 	 * variable could only name a tree that is not the one committed.
 	 */
 	skills: string;
+	/**
+	 * The derived reports directory the agent layer's `write_report` tool
+	 * delivers `.md` reports into (`<base>/reports`). Derived like `skills`,
+	 * NOT env-overridable: the location (where the deliverables land) is
+	 * configuration, and the operator's override — an OPT-IN conf `reports:`
+	 * section — is composed in `main.ts` beside the resolver answer (see
+	 * `src/reports-dir.ts`), never here: this file reads env, not operator
+	 * conf, and touches nothing.
+	 */
+	reports: string;
 }
 
 /**
@@ -78,7 +88,7 @@ function configured(env: NodeJS.ProcessEnv, key: string): string | undefined {
 }
 
 /**
- * Resolve the six paths, from `env` over `base`.
+ * Resolve the seven paths, from `env` over `base`.
  *
  * A configured path is taken **verbatim** — not normalized, not `resolve`d against
  * anything. The card's whole policy for a root that does not exist is "no guard:
@@ -100,7 +110,10 @@ export function resolvePaths(
 		schema: configured(env, "OPS_SCHEMA_PATH"),
 		excel: configured(env, "OPS_EXCEL_PATH"),
 		docs: configured(env, "DOCS_IMPORT_PATH"),
-		// The one derived answer with no env key: tracked content isn't operator-variable.
+		// The derived answers with no env key: tracked content (skills) and the
+		// reports deliverable default (reports) are not operator-variable — the
+		// operator's reports override is conf data composed in `main.ts`.
 		skills: join(base, "src", "agents", "skills"),
+		reports: join(base, "reports"),
 	};
 }

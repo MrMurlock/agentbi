@@ -339,14 +339,16 @@ describe("ask — prompt fidelity through the real construction", () => {
 	});
 
 	/** AC 2's no-unresolved-token half, asserted on every model turn of a full run. */
-	test("no unresolved {{ token reaches ANY model turn — orchestrator or subagent", async () => {
+	test("no unresolved {{ token reaches ANY model turn — orchestrator, subagent, or redactor", async () => {
 		const h = await agentRtHarness({
 			orchestrator: oneTaskThenAggregate("domain-comercial", "sub", "F"),
 			subagents: subagentAnswers("d"),
 		});
 		await h.runtime.ask("¿Negocio?", "t-tokens");
 
-		const withToken = [...h.orchestrator.calls, ...h.subagents.calls]
+		// The DEFAULTED redactor seam rides along (its responder's turns included);
+		// the prose rule holds over every model the runtime is composed of.
+		const withToken = [...h.orchestrator.calls, ...h.subagents.calls, ...h.reportWriter.calls]
 			.flatMap((call) => call.messages)
 			.filter((message) => message.content.includes("{{"));
 		expect(withToken).toEqual([]);

@@ -69,9 +69,10 @@ function missingRoot(): string {
 }
 
 function pathsFor(root: string) {
-	// `skills` is REQUIRED on ResolvedPaths (it is derived, not env-taken): boot
-	// itself never reads it — main hands it to the agent runtime — but this
-	// literal mirrors the resolver's shape, so it derives from the same base.
+	// `skills` and `reports` are REQUIRED on ResolvedPaths (both are derived,
+	// not env-taken): boot itself never reads either — main hands `skills` to
+	// the agent runtime and composes `reports` through its conf override — but
+	// this literal mirrors the resolver's shape, so it derives from the same base.
 	const base = dirname(dirname(root));
 	return {
 		root,
@@ -79,6 +80,7 @@ function pathsFor(root: string) {
 		schema: undefined,
 		excel: undefined,
 		skills: join(base, "src", "agents", "skills"),
+		reports: join(base, "reports"),
 	};
 }
 
