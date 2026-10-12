@@ -94,6 +94,22 @@ export function unknownTablesError(requested: string[], available: string[]): To
 	);
 }
 
+/**
+ * The company-context search tool's not-imported row — the keyed mapping of BOTH
+ * engines' `Unknown collection "<collection>"` facade rejection. The wording is
+ * the table's canonical string: it names the operator command and the sequencing
+ * caveat, and nothing about the vector engine behind it. The parameter is the
+ * collection the caller keyed on; the row stays collection-agnostic because the
+ * app has exactly one document collection, and naming the internal name to a
+ * subagent is not repairable information.
+ */
+export function contextUnavailableError(collection: string): ToolSurfaceError {
+	return new ToolSurfaceError(
+		"Company context is not imported. Ask the operator to run: bun run db:docs:import " +
+			"(stop the server first — DuckDB is single-writer).",
+	);
+}
+
 /** The aggregate pre-hint — the one thing the tool adds to a star aggregate failure, with NO type claim. */
 const STAR_AGGREGATION_HINT =
 	"count('*') counts every row of the input; sum/avg/min/max/stddev over '*' are not defined — " +

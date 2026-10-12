@@ -7,8 +7,9 @@
  *
  * Two scopes, split on what each can honestly prove:
  * - **Spec level** (`buildDomainSubagentSpecs`): the subagent specs the runtime
- *   is composed from — the literal six tools per domain, the empty-domain
- *   digest, the model slot, the native-SQL seam.
+ *   is composed from — the six KPI tools plus the rag-s4 document-search tool
+ *   per domain, in the registry's own order, the empty-domain digest, the model
+ *   slot, the native-SQL seam.
  * - **Runtime level** (`createAgentRuntime`): delegation, prompts as the models
  *   actually receive them, thread continuity through the checkpointer, the
  *   `list_*` helpers, and one full tool roundtrip INSIDE the graph.
@@ -155,8 +156,8 @@ describe("the domain subagent specs", () => {
 		return { loader, subagents, specs };
 	}
 
-	/** AC 1 (spec half): the literal six, in the exact order, per domain subagent. */
-	test("each subagent spec receives exactly the six S2 tools, in the pinned order", async () => {
+	/** AC 1 (spec half, as amended rag-s4): the six KPI tools plus the search tool, in the registry's own order. */
+	test("each subagent spec receives the six S2 KPI tools plus search_company_context, in the pinned order", async () => {
 		const { specs } = await specHarness();
 
 		expect(specs.map((subAgent) => subAgent.name)).toEqual([
@@ -167,6 +168,17 @@ describe("the domain subagent specs", () => {
 		for (const spec of specs) {
 			const names = (spec.tools ?? []).map((t: { name?: string }) => String(t.name));
 			expect(names).toEqual([...DOMAIN_TOOL_NAMES]);
+		}
+	});
+
+	/** rag-s4's amendment, pinned by name: the seventh tool is present in the registry and per subagent. */
+	test("the seventh tool, search_company_context, rides DOMAIN_TOOL_NAMES and reaches every subagent", async () => {
+		const { specs } = await specHarness();
+
+		expect(DOMAIN_TOOL_NAMES).toContain("search_company_context");
+		for (const spec of specs) {
+			const names = (spec.tools ?? []).map((t: { name?: string }) => String(t.name));
+			expect(names.filter((name) => name === "search_company_context")).toHaveLength(1);
 		}
 	});
 
@@ -210,7 +222,7 @@ describe("the domain subagent specs", () => {
 		}
 	});
 
-	/** The six stay exactly six whatever the seam flag: the native-SQL tool is a registration-only reserve. */
+	/** The seven stay exactly seven whatever the seam flag: the native-SQL tool is a registration-only reserve. */
 	test("the domain subagents never carry the native-SQL tool, under either seam flag", async () => {
 		const { loader } = await specHarness();
 		const dataLayer = new (await import("data-integration")).DataIntegration({
@@ -255,7 +267,7 @@ describe("the domain subagent specs", () => {
 		// ...and the strict arm shapes (a silent key-drop was S2's own failure mode).
 		expect(operate.includes('"additionalProperties":false')).toBe(true);
 
-		// ...the whole six, one pass over the keywords.
+		// ...the whole seven, one pass over the keywords.
 		for (const tool of tools) {
 			const text = JSON.stringify(convertedSchema(tool));
 			for (const keyword of REJECTED) {

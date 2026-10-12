@@ -182,8 +182,9 @@ never as SQL text.
 9. Error discipline: every canonical row produced verbatim; unknown-reference-after-restart simulation
    (fresh facade, same durable base) recovers by re-running `get_kpi`.
 10. `list_kpis` reads the live memo (no snapshotting); `get_kpi` answers ANY KPI id (not domain-locked).
-11. Tool registration exactness: exactly {list_kpis, get_kpi, describe_reference, read_reference,
-    operate_reference, describe_database} — NOTHING else when `allowNativeSql=false` (default).
+11. `makeKpiTools` registers exactly the six KPI tool names above — nothing else when
+    `allowNativeSql=false` (default); the native-SQL tool adds a seventh under `allowNativeSql=true`.
+    Domain subagent composition is S3's AC (as amended by rag-s4).
 12. Gates G1–G4 green; `bun run test` 4/4; no `@/*` aliases; Biome style; packages stay agent-free.
 
 ## Out of scope

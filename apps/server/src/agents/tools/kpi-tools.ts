@@ -149,8 +149,12 @@ export const KPI_TOOL_NAMES = [
  * Parse a raw tool payload against its schema, translating zod's report into the
  * `ToolInputParsingError` the table promises: the failing fields and their paths
  * are in the message, and the rest of a multi-issue payload never hides.
+ *
+ * Shared, not copied: the context-tools factory validates through the same
+ * canonical parse — a local fork would drift the first time either side changes
+ * (machinery, not a tool name; the name-registry pins pin names, not helpers).
  */
-function parseToolInput<I>(schema: z.ZodType<I>, input: unknown): I {
+export function parseToolInput<I>(schema: z.ZodType<I>, input: unknown): I {
 	const parsed = schema.safeParse(input);
 	if (!parsed.success) {
 		const issues = parsed.error.issues

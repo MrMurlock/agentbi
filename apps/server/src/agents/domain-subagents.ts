@@ -1,12 +1,14 @@
 /**
  * One `SubAgent` per domain: the catalogue partitioned into delegable workers.
  *
- * **The tools are the S2 surface, scoped by the factory rather than by filtering.**
- * Each subagent receives the literal six-element array: `list_kpis` bound to ITS
- * domain (`makeListKpis(domain.id)` — the only domain-scoped tool in the
- * surface), plus the five shared tools unlocked across the whole layer. The
- * literal is compile-checked, so a seventh (or a missing) tool is a type error,
- * not a silent capability leak.
+ * **The tools are the S2 KPI surface plus the rag-s4 document-search tool,
+ * scoped by the registry rather than by filtering.** Every subagent's tool
+ * records are mapped over `DOMAIN_TOOL_NAMES`: the six KPI tools unlocked
+ * across the whole layer, `list_kpis` bound to ITS domain
+ * (`makeListKpis(domain.id)` — the only domain-scoped tool), and
+ * `search_company_context` from its own factory. The toolByName map is
+ * compile-checked against `DOMAIN_TOOL_NAMES` — a missing or extra name is a
+ * type error, not a silent capability leak.
  *
  * **The name is the routing key.** `domain-<id>` is what the `task` tool's
  * model selects by, and it is also the form the orchestrator prompt's domain
@@ -27,12 +29,18 @@ import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import type { ConfigLoader, DomainDefinition, KPIDefinition } from "config";
 import type { DataLayer } from "../data-access";
-import { type KpiTool, KPI_TOOL_NAMES, makeKpiTools, type MakeKpiToolsOptions } from "./tools";
+import { type KpiTool, KPI_TOOL_NAMES, makeContextTools, makeKpiTools, type MakeKpiToolsOptions } from "./tools";
 import type { SubAgent } from "deepagents";
 import { subagentPrompt } from "./prompts-binding";
 
-/** The six tool NAMES a domain subagent must carry — `kpi-tools` is the ONE authority for the list. */
-export const DOMAIN_TOOL_NAMES = KPI_TOOL_NAMES;
+/**
+ * The SEVEN tool names a domain subagent must carry — `kpi-tools` names the six
+ * KPI tools, rag-s4 adds the seventh to the registry constant.
+ */
+export const DOMAIN_TOOL_NAMES = [...KPI_TOOL_NAMES, "search_company_context"] as const;
+
+/** Every name `DOMAIN_TOOL_NAMES` declares — the ONE authority the keyed registration map is checked against. */
+type DomainToolName = (typeof DOMAIN_TOOL_NAMES)[number];
 
 /**
  * Adapt one S2 tool record to a langchain tool instance for deepagents.
@@ -82,18 +90,27 @@ export async function buildDomainSubagentSpecs(
 	}
 
 	const shared = makeKpiTools(configLoader, dataLayer, options);
+	// The search tool's own factory, beside the KPI surface, over the SAME
+	// injected layer — the S2 injection shape, mirrored.
+	const sharedContext = makeContextTools(dataLayer);
 	return cfg.domains.map((domain: DomainDefinition) => {
 		const kpis = kpisByDomain.get(domain.id) ?? [];
-		// The literal six: compile-checked length. `makeListKpis` is bound per
-		// subagent — the ONLY tool in the array that differs between domains.
-		const records = [
-			shared.makeListKpis(domain.id),
-			shared.getKpi,
-			shared.describeReference,
-			shared.readReference,
-			shared.operateReference,
-			shared.describeDatabase,
-		];
+		// The keyed record: compile-checked completeness against
+		// `DOMAIN_TOOL_NAMES` — a missing key is a missing-property error, an
+		// extra (or typo'd) key an excess-property error — and REGISTRY order is
+		// the records order, so the pinned order IS the authority, not a second
+		// list beside it. `list_kpis` is the only per-domain value.
+		const toolByName = {
+			get_kpi: shared.getKpi,
+			describe_reference: shared.describeReference,
+			read_reference: shared.readReference,
+			operate_reference: shared.operateReference,
+			describe_database: shared.describeDatabase,
+			search_company_context: sharedContext.searchCompanyContext,
+			// list_kpis is bound per subagent — the ONLY value that differs between domains:
+			list_kpis: shared.makeListKpis(domain.id),
+		} satisfies Record<DomainToolName, KpiTool<unknown>>;
+		const records = DOMAIN_TOOL_NAMES.map((name) => toolByName[name]);
 		return {
 			name: `domain-${domain.id}`,
 			description: `${domain.name}: ${domain.description}`,

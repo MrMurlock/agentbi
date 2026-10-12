@@ -14,8 +14,9 @@
 startup (config is memoized, domains are predefined; per-request construction would graph-compile per
 request and break checkpointer thread continuity) — whose `ask(prompt, threadId?) → Promise<string>`
 delegates via deepagents' built-in `task` tool to one subagent per domain and returns the orchestrator's
-aggregated final answer. One `SubAgent` per domain carries the six S2 tools (`list_kpis` bound to its
-domain via `makeListKpis(domain.id)`; everything else shared and unlocked). Orchestrator and subagents
+aggregated final answer. One `SubAgent` per domain carries the six S2 KPI tools plus the
+`search_company_context` document-search tool (the search tool is deliberately OUTSIDE the KPI
+registry contract; rag-s4). Orchestrator and subagents
 may use DIFFERENT models (conf's `llm.orchestrator` / `llm.subagents` roles; `SubAgent.model` is
 spec-native). Prompts render from **tracked** `.md` template files, with domain/KPI interpolation in
 code — no hardcoded prompt strings.
@@ -219,8 +220,10 @@ return cfg.domains.map((domain: DomainDefinition) => {
 
 ## Acceptance criteria
 
-1. Offline end-to-end: one `task` call per relevant domain; each subagent received exactly the six S2
-   tools; `ask()` resolves to the scripted final answer text — the ENTIRE contract.
+1. Offline end-to-end: one `task` call per relevant domain; each subagent received exactly
+   `DOMAIN_TOOL_NAMES` — the six S2 KPI tools plus `search_company_context` (as amended by rag-s4),
+   nothing else when `allowNativeSql=false`; `ask()` resolves to the scripted final answer text — the
+   ENTIRE contract.
 2. **Prompt files**: tracked (`git ls-files apps/server/src/agents/prompts` non-empty); `bun test`
    loads them through the text imports and the ambient `*.md` declaration compiles under
    `tsc --noEmit` as exercised by the suite; the CONSTRUCTED orchestrator prompt contains the real

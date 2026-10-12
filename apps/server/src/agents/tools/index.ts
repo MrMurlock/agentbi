@@ -1,7 +1,7 @@
 /**
- * The S2 tool surface's barrel — the four modules an agent runtime (S3+)
- * composes from. The tools' machinery stays inside; this is the import point,
- * not a re-shuffle.
+ * The S2 tool surface's barrel — the modules an agent runtime (S3+) composes
+ * from, plus the rag-s4 context-search factory. The tools' machinery stays
+ * inside; this is the import point, not a re-shuffle.
  */
 
 export {
@@ -13,8 +13,18 @@ export {
 	type MakeKpiToolsOptions,
 	makeKpiTools,
 	type OperationToolResult,
+	// Machinery, not a tool name: the shared parse the context-tools factory
+	// validates through. The name-registry pins pin names, not helpers.
+	parseToolInput,
 } from "./kpi-tools";
-export { ToolInputParsingError, ToolSurfaceError, mapToolError, withToolError } from "./errors";
+export {
+	ToolInputParsingError,
+	ToolSurfaceError,
+	contextUnavailableError,
+	mapToolError,
+	withToolError,
+} from "./errors";
+export { makeContextTools } from "./context-tools";
 export {
 	type DescribeDatabaseInput,
 	DescribeDatabaseInputSchema,
