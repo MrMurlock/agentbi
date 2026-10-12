@@ -1,7 +1,7 @@
 /**
  * Where everything this app reads and writes lives.
  *
- * One function, four answers. Before this module the app had *three* answers to
+ * One function, five answers. Before this module the app had *three* answers to
  * "where is it": `config-path.ts` for the metric-layer root, a relative
  * `./data_example/…` literal inside the composition for the import inputs, and
  * `data-integration`'s own `DUCKDB_PATH`-or-`./data/bi.db` schema default for
@@ -41,6 +41,14 @@ export interface ResolvedPaths {
 	schema?: string;
 	/** The operational workbook, or `undefined`, for exactly the same reason. */
 	excel?: string;
+	/**
+	 * The company-context import directory, or `undefined` when not configured —
+	 * the third import input, same reason as `schema`/`excel` (`data_example/`
+	 * is untracked, so the default lives in the `db:docs:import` package script).
+	 * Taken verbatim: normalizing it is the scanner's job, at the point the
+	 * scanned file becomes a stamped identity.
+	 */
+	docs?: string;
 }
 
 /**
@@ -62,7 +70,7 @@ function configured(env: NodeJS.ProcessEnv, key: string): string | undefined {
 }
 
 /**
- * Resolve the four paths, from `env` over `base`.
+ * Resolve the five paths, from `env` over `base`.
  *
  * A configured path is taken **verbatim** — not normalized, not `resolve`d against
  * anything. The card's whole policy for a root that does not exist is "no guard:
@@ -83,5 +91,6 @@ export function resolvePaths(
 		dataFile: configured(env, "DUCKDB_PATH") ?? join(base, "data", "bi.db"),
 		schema: configured(env, "OPS_SCHEMA_PATH"),
 		excel: configured(env, "OPS_EXCEL_PATH"),
+		docs: configured(env, "DOCS_IMPORT_PATH"),
 	};
 }

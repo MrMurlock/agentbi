@@ -223,8 +223,20 @@ export class ChromaVectorEngine implements VectorStore {
 	 * count on the wire, so the client's own `deleted ?? 0` always reports 0
 	 * (even on real deletions). The delta is the only honest number; it races
 	 * only under concurrent writers (a row inserted between the two counts).
+	 *
+	 * An EMPTY `where` is rejected with a uniform OperationError BEFORE collection
+	 * resolution and any store effect: chromadb 3.5's own client already refuses a
+	 * zero-key where (its `validateWhere` throws on key count != 1), but only after
+	 * this adapter has resolved the collection and paid one count() round-trip,
+	 * with the failure outside this package's error taxonomy. Guarding here makes
+	 * the seam uniformly typed with zero wasted round-trips.
 	 */
 	async deleteDocuments(collectionName: string, where: Record<string, string | number | boolean>): Promise<number> {
+		if (Object.keys(where).length === 0) {
+			throw new OperationError(
+				"deleteDocuments requires a non-empty where: an empty filter would match every metadata-bearing document (delete-all hazard)",
+			);
+		}
 		let collection: Collection;
 		try {
 			collection = await this.existingCollection(collectionName);

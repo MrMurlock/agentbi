@@ -20,7 +20,8 @@
 		"db:generate": "bun --filter=server run db:generate",
 		"db:push": "bun --filter=server run db:push",
 		"db:pull": "bun --filter=server run db:pull",
-		"db:ops:import": "bun --filter=server run db:ops:import"
+		"db:ops:import": "bun --filter=server run db:ops:import",
+		"db:docs:import": "bun --filter=server run db:docs:import"
 	},
 	"packageManager": "bun@1.3.10",
 	"devDependencies": {

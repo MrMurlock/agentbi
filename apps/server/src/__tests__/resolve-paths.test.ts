@@ -1,7 +1,7 @@
 /**
  * Where things live, and where they are not.
  *
- * The resolver is the app's one statement of four locations, so its cases are
+ * The resolver is the app's one statement of five locations, so its cases are
  * about **locations**: the documented defaults, which variable overrides which
  * answer, and — the half that is easy to get wrong and expensive to discover
  * late — the answers that are deliberately *absent*. `schema` and `excel` are
@@ -33,6 +33,7 @@ describe("resolvePaths", () => {
 			dataFile: join(BASE, "data", "bi.db"),
 			schema: undefined,
 			excel: undefined,
+			docs: undefined,
 		});
 	});
 
@@ -51,9 +52,12 @@ describe("resolvePaths", () => {
 		// restored here would resolve against whatever base the process happened to
 		// have, which is how `./data_example/schema.sql` came to name a file under
 		// `apps/server/` that does not exist.
-		const { schema, excel } = resolvePaths({}, BASE);
+		const { schema, excel, docs } = resolvePaths({}, BASE);
 		expect(schema).toBeUndefined();
 		expect(excel).toBeUndefined();
+		// The docs import shares the discipline: the company-context default lives
+		// in the `db:docs:import` package script, never in app code.
+		expect(docs).toBeUndefined();
 	});
 
 	test("CONFIG_ROOT and DUCKDB_PATH each win, and independently", () => {
@@ -74,20 +78,25 @@ describe("resolvePaths", () => {
 			{
 				OPS_SCHEMA_PATH: "/srv/ops/schema.sql",
 				OPS_EXCEL_PATH: "/srv/ops/export.xlsx",
+				DOCS_IMPORT_PATH: "/srv/docs/company-context",
 			},
 			BASE,
 		);
 		expect(paths.schema).toBe("/srv/ops/schema.sql");
 		expect(paths.excel).toBe("/srv/ops/export.xlsx");
+		// Verbatim, too — normalization is deliberately NOT the resolver's job:
+		// the scanner resolves accepted files at scan time, and a rewritten value
+		// here would hide a mistyped path from the operator's error message.
+		expect(paths.docs).toBe("/srv/docs/company-context");
 	});
 
-	test("a blank value reads as unset, for all four", () => {
+	test("a blank value reads as unset, for all five", () => {
 		// `apps/server/.example_env` ships `KEY=""`, so a copied env file is full
 		// of empty strings. Without this, `CONFIG_ROOT=""` resolves to a root of
 		// `""` and the operator's only clue is a message about a missing root.
 		expect(
 			resolvePaths(
-				{ CONFIG_ROOT: "", DUCKDB_PATH: "   ", OPS_SCHEMA_PATH: "", OPS_EXCEL_PATH: "  " },
+				{ CONFIG_ROOT: "", DUCKDB_PATH: "   ", OPS_SCHEMA_PATH: "", OPS_EXCEL_PATH: "  ", DOCS_IMPORT_PATH: "\t" },
 				BASE,
 			),
 		).toEqual({
@@ -95,7 +104,19 @@ describe("resolvePaths", () => {
 			dataFile: join(BASE, "data", "bi.db"),
 			schema: undefined,
 			excel: undefined,
+			docs: undefined,
 		});
+	});
+
+	test("DOCS_IMPORT_PATH wins independently of the other keys", () => {
+		// The newest key obeys the same independence the older import keys have:
+		// setting it must not move the layer root or the database file.
+		const paths = resolvePaths({ DOCS_IMPORT_PATH: "/mnt/corpus" }, BASE);
+		expect(paths.docs).toBe("/mnt/corpus");
+		expect(paths.root).toBe(join(BASE, "config", "kpis"));
+		expect(paths.dataFile).toBe(join(BASE, "data", "bi.db"));
+		expect(paths.schema).toBeUndefined();
+		expect(paths.excel).toBeUndefined();
 	});
 
 	test("base defaults to the process's cwd", () => {

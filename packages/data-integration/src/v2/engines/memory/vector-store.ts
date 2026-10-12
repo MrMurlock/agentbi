@@ -93,6 +93,15 @@ export class MemoryVectorStore implements VectorStore {
 	}
 
 	async deleteDocuments(collection: string, where: Record<string, string | number | boolean>): Promise<number> {
+		// An empty where is undefined semantics made illegal: with zero filter keys
+		// `matches` holds vacuously for every metadata-bearing document — a silent
+		// delete-all. Rejected BEFORE the collection lookup, so the refusal carries
+		// no store effect at all.
+		if (Object.keys(where).length === 0) {
+			throw new OperationError(
+				"deleteDocuments requires a non-empty where: an empty filter would match every metadata-bearing document (delete-all hazard)",
+			);
+		}
 		const bucket = this.collections.get(collection);
 		if (!bucket) {
 			return 0;

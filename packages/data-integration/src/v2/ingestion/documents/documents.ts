@@ -2,7 +2,7 @@ export { chunkText, type DocumentChunkDraft } from "./chunker";
 export { extractDocument, type ExtractedDocument } from "./text-extractor";
 
 import type { IngestionConfig } from "../../config";
-import type { DocumentSource, IngestDocumentsOptions } from "../../kernel/types";
+import type { DocumentMetadata, DocumentSource, IngestDocumentsOptions } from "../../kernel/types";
 import { chunkText } from "./chunker";
 import { extractDocument } from "./text-extractor";
 
@@ -20,11 +20,30 @@ export interface ProcessedDocument {
  * option chains, so explicit per-call options still win.
  *
  * The metadata merge chain ends with the `source` stamp: extracted metadata,
- * then caller metadata, then chunk positions, and LAST the caller's replace
- * identity, `source.path` verbatim. The stamp is authoritative — a caller-
- * supplied `options.metadata.source` is overridden here, so a mismatched
- * stamping convention can never silently break replace-by-source.
+ * then caller metadata (MINUS its `source` key, if any — see below), then chunk
+ * positions, and LAST the caller's replace identity, `source.path` verbatim. The
+ * stamp is authoritative — a caller-supplied `options.metadata.source` can never
+ * survive the merge, so a mismatched stamping convention can never silently break
+ * replace-by-source.
  */
+
+/**
+ * The caller's metadata on a COPY, with `source` removed. The strip is
+ * unconditional (a pathless source has no stamp either): an inline blob must
+ * never adopt a caller-supplied replace identity, because a later
+ * `replaceSource` delete keyed on that value would match chunks of a blob that
+ * has no file to replace. Spreading first keeps the caller's options object
+ * unmutated — the value the module returns is metadata it renames, never a view
+ * over the caller's argument.
+ */
+function withoutCallerSourceStamp(metadata: DocumentMetadata | undefined): Record<string, unknown> {
+	if (metadata === undefined) {
+		return {};
+	}
+	const copy: Record<string, unknown> = { ...metadata };
+	delete copy.source;
+	return copy;
+}
 export async function processDocumentSource(
 	source: DocumentSource,
 	options: IngestDocumentsOptions,
@@ -43,7 +62,7 @@ export async function processDocumentSource(
 			content: draft.content,
 			metadata: {
 				...extracted.metadata,
-				...options.metadata,
+				...withoutCallerSourceStamp(options.metadata),
 				chunk_index: draft.metadata.chunkIndex,
 				total_chunks: draft.metadata.totalChunks,
 				...(source.path !== undefined && source.path !== "" ? { source: source.path } : {}),

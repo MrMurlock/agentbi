@@ -275,25 +275,57 @@ describe("facade: documents over the vector fake (no infra)", () => {
 		}
 	});
 
-	test("INGESTION_CHUNK_SIZE env value becomes the default chunk size (explicit options still win)", async () => {
+	test("a pathless source never inherits a caller-supplied options.metadata.source (F1)", async () => {
+		const { data } = makeFacade();
+		try {
+			const callerOptions: { collection: string; metadata: { source: string; custom: string } } = {
+				collection: "docs",
+				metadata: { source: "caller-supplied", custom: "kept" },
+			};
+			const references = await data.ingestDocuments(
+				{ type: "txt", content: "inline content stamps nothing" },
+				callerOptions,
+			);
+			expect(references).toHaveLength(1);
+			// The strip is unconditional: no path means no replace identity at all,
+			// not the caller's — a later replaceSource could otherwise match chunks
+			// of an inline blob that has no file behind it.
+			expect(references[0]?.metadata && "source" in references[0].metadata).toBe(false);
+			// The rest of the caller's metadata still merges normally.
+			expect(references[0]?.metadata && "custom" in references[0].metadata).toBe(true);
+			// And the strip runs on a COPY: the caller's options object is unmutated.
+			expect(callerOptions.metadata.source).toBe("caller-supplied");
+			expect(callerOptions.metadata.custom).toBe("kept");
+		} finally {
+			await data.close();
+		}
+	});
+
+	test("INGESTION_CHUNK_SIZE env value becomes the default chunk size (explicit options still win, with a differing count)", async () => {
 		const previous = process.env.INGESTION_CHUNK_SIZE;
 		process.env.INGESTION_CHUNK_SIZE = "3";
 		try {
 			const { data } = makeFacade();
 			try {
+				// Ten tokens so the env-derived and explicit windows differ visibly:
+				// size 3 makes 4 chunks; size 5 makes 2.
+				const content = "t01 t02 t03 t04 t05 t06 t07 t08 t09 t10";
 				// No explicit chunkSize: the env-derived config value must apply.
 				const envApplied = await data.ingestDocuments(
-					{ type: "txt", content: "a b c d e f" },
+					{ type: "txt", content },
 					{ collection: "env", strategy: "token", chunkOverlap: 0 },
 				);
-				expect(envApplied).toHaveLength(2);
-				expect(envApplied[0]?.metadata && envApplied[0].metadata.total_chunks).toBe(2);
-				// An explicit chunkSize overrides the env-derived default.
+				expect(envApplied).toHaveLength(4);
+				expect(envApplied[0]?.metadata && envApplied[0].metadata.total_chunks).toBe(4);
+				// An explicit chunkSize 5 on the SAME content overrides the
+				// env-derived default, and the explicit run chunks DIFFERENTLY —
+				// the env fallback demonstrably applied, not a tautology.
 				const explicit = await data.ingestDocuments(
-					{ type: "txt", content: "x" },
-					{ collection: "env" },
+					{ type: "txt", content },
+					{ collection: "env", strategy: "token", chunkOverlap: 0, chunkSize: 5 },
 				);
-				expect(explicit).toHaveLength(1);
+				expect(explicit).toHaveLength(2);
+				expect(explicit.length).not.toBe(envApplied.length);
 			} finally {
 				await data.close();
 			}
@@ -415,6 +447,45 @@ describe("chroma engine: custom embedding function (recording stub client)", () 
 		await withoutCustom.ensureCollection("c2");
 		expect(recorded[1]).toBeUndefined();
 		await withoutCustom.close();
+	});
+});
+
+describe("memory + chroma engines: an empty where is illegal (F3)", () => {
+	test("memory: deleteDocuments(c, {}) rejects OperationError before any store effect", async () => {
+		const vector = new MemoryVectorStore();
+		try {
+			await vector.ensureCollection("docs");
+			await vector.addDocuments("docs", [{ content: "first", metadata: { source: "/a" } }]);
+			// The guard fires on a populated collection: no vacuous delete-all.
+			await expect(vector.deleteDocuments("docs", {})).rejects.toBeInstanceOf(OperationError);
+			expect(await vector.deleteDocuments("docs", { source: "/a" })).toBe(1);
+			// And it fires BEFORE the collection resolution: an unknown collection
+			// names the unlawful where, it does not read as a silent zero.
+			await expect(vector.deleteDocuments("never-created", {})).rejects.toBeInstanceOf(OperationError);
+		} finally {
+			await vector.close();
+		}
+	});
+
+	test("chroma: deleteDocuments(c, {}) rejects OperationError before collection resolution (no round-trips)", async () => {
+		let clientTouches = 0;
+		const engine = new ChromaVectorEngine(
+			{ host: "localhost", port: 1, tls: false },
+			undefined,
+			{
+				getCollection: async (args: { name: string }) => {
+					clientTouches += 1;
+					return {};
+				},
+				heartbeat: async () => 1,
+			} as never,
+		);
+		// The uniform OperationError replaces the client's own ChromaValueError
+		// (which would only throw after the getCollection + count round-trips).
+		await expect(engine.deleteDocuments("whatever", {})).rejects.toBeInstanceOf(OperationError);
+		// Guard first: the client is never consulted for an unlawful where.
+		expect(clientTouches).toBe(0);
+		await engine.close();
 	});
 });
 

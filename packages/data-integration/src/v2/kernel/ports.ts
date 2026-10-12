@@ -63,6 +63,15 @@ export interface VectorStore {
 	 * (404-mapped) to 0 at the resolution step — before any count is taken — and
 	 * propagates every other failure — a transient connection error must never
 	 * masquerade as "0 deleted" and leave stale chunks silently.
+	 *
+	 * An EMPTY `where` (no own keys) is REJECTED with OperationError on both
+	 * engines, BEFORE collection resolution and any store effect: a zero-key
+	 * filter has undefined semantics — on Memory it would vacuously match every
+	 * metadata-bearing document (delete-all hazard), and chromadb's own client
+	 * rejects it client-side (`validateWhere` on key count != 1) but only after
+	 * the collection resolution + count() round-trips, with an error outside this
+	 * package's taxonomy. The facade never passes one: its only where is
+	 * `{ source: <stamped path> }`.
 	 */
 	deleteDocuments(collection: string, where: Record<string, string | number | boolean>): Promise<number>;
 }
