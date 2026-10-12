@@ -1,6 +1,6 @@
 ---
 name: bi-analysis
-descripcion: >
+description: >
   Procedimiento para responder preguntas de negocio mediante análisis de datos
   verificables. Se activa cuando hay que obtener, transformar o comparar datos
   para responder una pregunta concreta. No se activa para redactar informes ni

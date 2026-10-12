@@ -54,6 +54,10 @@ const runtime = await createAgentRuntime({
 		// boot's guard makes the null-throw unreachable for both roles.
 		subagents: createChatModel(roleModel(result.config.conf, "subagents")),
 	},
+	// The tracked skills tree, ONE root path — the runtime owns the backend,
+	// the permissions and the `/analysis/` group convention; main never names
+	// deepagents-relative paths (the S3 boundary, held).
+	skills: paths.skills,
 });
 
 const io = stdIo();

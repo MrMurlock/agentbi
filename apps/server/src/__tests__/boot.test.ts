@@ -31,7 +31,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { ConfigLoader, type DomainDefinition } from "config";
 import { DataIntegration } from "data-integration";
@@ -69,7 +69,17 @@ function missingRoot(): string {
 }
 
 function pathsFor(root: string) {
-	return { root, dataFile: join(tempDir("boot-db-"), "bi.db"), schema: undefined, excel: undefined };
+	// `skills` is REQUIRED on ResolvedPaths (it is derived, not env-taken): boot
+	// itself never reads it — main hands it to the agent runtime — but this
+	// literal mirrors the resolver's shape, so it derives from the same base.
+	const base = dirname(dirname(root));
+	return {
+		root,
+		dataFile: join(tempDir("boot-db-"), "bi.db"),
+		schema: undefined,
+		excel: undefined,
+		skills: join(base, "src", "agents", "skills"),
+	};
 }
 
 const DOMAIN: DomainDefinition = {

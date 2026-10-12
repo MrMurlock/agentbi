@@ -1,6 +1,6 @@
 ---
 name: reporte-bajo-demanda
-descripcion: >
+description: >
   Procedimiento para responder preguntas específicas del usuario que requieren
   investigación de datos, a partir de análisis y evaluaciones ya producidos.
   Se activa cuando la pregunta no encaja en los reportes periódicos ni en las

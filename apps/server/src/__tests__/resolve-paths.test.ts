@@ -1,7 +1,7 @@
 /**
  * Where things live, and where they are not.
  *
- * The resolver is the app's one statement of five locations, so its cases are
+ * The resolver is the app's one statement of six locations, so its cases are
  * about **locations**: the documented defaults, which variable overrides which
  * answer, and — the half that is easy to get wrong and expensive to discover
  * late — the answers that are deliberately *absent*. `schema` and `excel` are
@@ -34,6 +34,7 @@ describe("resolvePaths", () => {
 			schema: undefined,
 			excel: undefined,
 			docs: undefined,
+			skills: join(BASE, "src", "agents", "skills"),
 		});
 	});
 
@@ -105,6 +106,7 @@ describe("resolvePaths", () => {
 			schema: undefined,
 			excel: undefined,
 			docs: undefined,
+			skills: join(BASE, "src", "agents", "skills"),
 		});
 	});
 

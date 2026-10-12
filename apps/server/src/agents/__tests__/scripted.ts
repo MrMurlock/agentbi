@@ -260,11 +260,14 @@ export interface AgentRtHarness {
 /**
  * Build the real runtime with scripted role models: the fixture root, an
  * (unused) memory data layer behind the S2 tool surface, and the injected
- * conf roles — the whole composition offline.
+ * conf roles — the whole composition offline. `skills` (optional, default
+ * none) is the same optional root the S5 seam takes: present → wired, absent →
+ * today's option bag.
  */
 export async function agentRtHarness(handlers: {
 	orchestrator: ScriptedResponder;
 	subagents: ScriptedResponder;
+	skills?: string;
 }): Promise<AgentRtHarness> {
 	const root = writeConfigRoot();
 	const loader = new Loader(root);
@@ -279,6 +282,11 @@ export async function agentRtHarness(handlers: {
 		role: "subagents",
 		respond: handlers.subagents,
 	});
-	const runtime = await createAgentRuntime({ configLoader: loader, dataLayer, models: { orchestrator, subagents } });
+	const runtime = await createAgentRuntime({
+		configLoader: loader,
+		dataLayer,
+		models: { orchestrator, subagents },
+		skills: handlers.skills,
+	});
 	return { root, loader, runtime, orchestrator, subagents };
 }

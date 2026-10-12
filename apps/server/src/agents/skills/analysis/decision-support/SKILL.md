@@ -1,6 +1,6 @@
 ---
 name: decision-support
-descripcion: >
+description: >
   Procedimiento para transformar resultados analíticos en información útil para
   decidir, separando hechos, hipótesis y causas, y explicitando incertidumbre.
   Se activa después de un análisis y antes de comunicar o recomendar.

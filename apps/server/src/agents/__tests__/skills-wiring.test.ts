@@ -1,0 +1,243 @@
+/**
+ * The S5 skills seam, offline end-to-end: the real deepagents graph driven by
+ * scripted role models, over REAL skills directories.
+ *
+ * Two roots, split on safety:
+ * - The **tracked tree** (`src/agents/skills`, import.meta.dir-relative —
+ *   `__tests__` is the sanctioned G1 exemption) mounts for the DISCLOSURE pins:
+ *   the `## Skills System` block, the two analysis names, the backend-relative
+ *   paths. Nothing in these runs writes; read_file is never even scripted.
+ * - A **throwaway temp copy** of one skill dir mounts for the DESTRUCTIVE pins:
+ *   `write_file`/`edit_file`/`delete` go through the middleware-built tools of a
+ *   wired runtime. If the deny ever failed, the write would land in the temp
+ *   root — never the tracked tree — and the tracked tree's git cleanliness is
+ *   asserted anyway.
+ *
+ * The regression wall for `skills` unset stays in `agent-runtime.test.ts`; the
+ * default-off case here pins only what that wall cannot see: no block anywhere.
+ */
+
+import { execSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, jest, test } from "bun:test";
+import type { BaseMessage } from "@langchain/core/messages";
+import { DataIntegration, MemoryStructuredStore } from "data-integration";
+import type { ConfigLoader } from "config";
+import { type ScriptedTurn, ScriptedChatModel, agentRtHarness, writeConfigRoot } from "./scripted";
+import { buildDomainSubagentSpecs } from "../domain-subagents";
+
+/** `apps/server` — three levels above `__tests__`; git status runs against it. */
+const APP_DIR = join(import.meta.dir, "..", "..", "..");
+/** The tracked skills tree, as `resolvePaths` derives it relative to the app. */
+const TRACKED_SKILLS = join(import.meta.dir, "..", "skills");
+
+/** The orchestrator's one delegation to `domain-comercial`, then the aggregate. */
+function oneTaskThenCite(): (messages: BaseMessage[]) => ScriptedTurn {
+	return (messages) => {
+		const last = messages[messages.length - 1];
+		if (last?.getType() !== "tool") {
+			return {
+				toolCalls: [
+					{ name: "task", args: { description: "analiza", subagent_type: "domain-comercial" }, id: "task" },
+				],
+			};
+		}
+		return { text: `F|cited: ${typeof last?.content === "string" ? last.content : ""}` };
+	};
+}
+
+/** The system message the model actually saw on one scripted model's call. */
+function systemOf(call: { messages: { type: string; content: string }[] } | undefined): string {
+	return call?.messages.find((message) => message.type === "system")?.content ?? "";
+}
+
+afterEach(() => {
+	jest.restoreAllMocks();
+});
+
+describe("skills wiring — the disclosure pins (tracked tree, read-only use)", () => {
+	test("wired: the subagent's system message carries ## Skills System with the two analysis skills and their paths", async () => {
+		expect(existsSync(TRACKED_SKILLS)).toBe(true);
+		const h = await agentRtHarness({
+			orchestrator: oneTaskThenCite(),
+			subagents: (): ScriptedTurn => "analisis listo",
+			skills: TRACKED_SKILLS,
+		});
+
+		const answer = await h.runtime.ask("¿Cómo va el negocio?", "t-skills");
+
+		expect(answer).toBe("F|cited: analisis listo");
+		// The block: names, descriptions (the Spanish activation paragraphs) and
+		// the backend-relative paths the loader derives from the group source.
+		const subSystem = systemOf(h.subagents.calls[0]);
+		expect(subSystem).toContain("## Skills System");
+		expect(subSystem).toContain("- **bi-analysis**:");
+		expect(subSystem).toContain("- **decision-support**:");
+		expect(subSystem).toContain("/analysis/bi-analysis/SKILL.md");
+		expect(subSystem).toContain("/analysis/decision-support/SKILL.md");
+		// Group-parent source convention: the paths sit under one `/analysis/` group,
+		// rendered as the group's own labeled skills source.
+		expect(subSystem).toContain("**Analysis Skills**: `/analysis/`");
+		// The orchestrator delegates — it carries NO skills and shows no block.
+		expect(systemOf(h.orchestrator.calls[0])).not.toContain("## Skills System");
+		// The wiring does not disturb the loop: one delegation decision, one
+		// aggregate, exactly one subagent run.
+		expect(h.orchestrator.calls).toHaveLength(2);
+		expect(h.subagents.calls).toHaveLength(1);
+	});
+
+	test("default-off: with `skills` unset no recorded system message contains the block", async () => {
+		const h = await agentRtHarness({
+			orchestrator: oneTaskThenCite(),
+			subagents: (): ScriptedTurn => "s",
+		});
+		await h.runtime.ask("pregunta", "t-off");
+
+		const withBlock = [...h.orchestrator.calls, ...h.subagents.calls].map(systemOf).filter((system) =>
+			system.includes("## Skills System"),
+		);
+		expect(withBlock).toEqual([]);
+	});
+});
+
+describe("skills wiring — the spec pins (the specs the runtime is composed from)", () => {
+	interface SpecHarness {
+		loader: ConfigLoader;
+		specs: Awaited<ReturnType<typeof buildDomainSubagentSpecs>>;
+	}
+
+	async function specHarness(skills?: readonly string[]): Promise<SpecHarness> {
+		const loader = new (await import("config")).ConfigLoader(writeConfigRoot()) as ConfigLoader;
+		const dataLayer = new DataIntegration({
+			engines: { structured: new MemoryStructuredStore() },
+		});
+		const model = new ScriptedChatModel({ role: "subagents", respond: (): ScriptedTurn => "S" });
+		const specs = await buildDomainSubagentSpecs(loader, dataLayer, model, {}, skills);
+		return { loader, specs };
+	}
+
+	test("wired: every domain spec carries skills [\"/analysis/\"] and declares NO permissions of its own", async () => {
+		const { specs } = await specHarness(["/analysis/"]);
+
+		expect(specs.length).toBeGreaterThan(0);
+		for (const spec of specs) {
+			expect(spec.skills).toEqual(["/analysis/"]);
+			// A spec-level permissions array would REPLACED the inherited deny-write
+			// rule set, not merge with it — the S6 hazard the card records.
+			expect("permissions" in spec).toBe(false);
+		}
+	});
+
+	test("unset: the optional param keeps the spec field absent — the pre-skills shape", async () => {
+		const { specs } = await specHarness();
+
+		for (const spec of specs) {
+			expect("skills" in spec).toBe(false);
+			expect("permissions" in spec).toBe(false);
+		}
+	});
+});
+
+describe("skills wiring — the deny pins (throwaway temp root, middleware-built tools)", () => {
+	/** One skill dir copied from the tracked tree into a throwaway backend root. */
+	function tempSkillsRoot(): string {
+		const root = join(mkdtempSync(join(tmpdir(), "skills-deny-")), "skills");
+		mkdirSync(join(root, "analysis", "bi-analysis"), { recursive: true });
+		copyFileSync(join(TRACKED_SKILLS, "analysis", "bi-analysis", "SKILL.md"), join(root, "analysis", "bi-analysis", "SKILL.md"));
+		return root;
+	}
+
+	/** The dirty state of the tracked skills tree — slice-refactor states included — whatever git reports for it right now. */
+	function trackedSkillsDirty(): string {
+		return execSync("git status --porcelain -- src/agents/skills", { cwd: APP_DIR, encoding: "utf8" }).trim();
+	}
+
+	test("write_file, edit_file and delete are denied through the runtime's real tools, with the exact strings", async () => {
+		// A temp root even though the deny SHOULD make every write class fail:
+		// if the inheritance ever regressed, the write lands here, not in the tree.
+		const tempRoot = tempSkillsRoot();
+		// Nothing about this run may change the tracked tree: snapshot the status
+		// before, compare after — equality holds whatever the slice's own commit
+		// state is (a mid-restructure staged rename would match itself).
+		const dirtyBefore = trackedSkillsDirty();
+		// The three attempts the deny must answer, in one scripted subagent run.
+		const calls = [
+			{ name: "write_file", args: { file_path: "/analysis/unauthorized.md", content: "escrito sin permiso" }, id: "w1" },
+			{
+				name: "edit_file",
+				args: { file_path: "/analysis/bi-analysis/SKILL.md", old_string: "# BI Analysis", new_string: "HACKED" },
+				id: "e1",
+			},
+			{ name: "delete", args: { file_path: "/analysis/bi-analysis/SKILL.md" }, id: "d1" },
+		];
+		const collected: string[] = [];
+		const nextCall = () => {
+			const next = calls[collected.length];
+			if (next === undefined) throw new Error("deny script exhausted before its third tool result");
+			return next;
+		};
+		const h = await agentRtHarness({
+			orchestrator: oneTaskThenCite(),
+			subagents: (messages) => {
+				const last = messages[messages.length - 1];
+				if (last?.getType() !== "tool") {
+					return { toolCalls: [nextCall()] };
+				}
+				collected.push(typeof last?.content === "string" ? last.content : "");
+				if (collected.length < calls.length) {
+					return { toolCalls: [nextCall()] };
+				}
+				return { text: `TODAS NEGADAS: ${collected.join(" || ")}` };
+			},
+			skills: tempRoot,
+		});
+
+		const answer = await h.runtime.ask("intenta escribir", "t-deny");
+
+		// The EXACT tool-evaluated strings: write/edit via `checkPermission` (bare,
+		// no parenthetical), delete via `createDeleteTool`'s deny-pattern form (the
+		// parenthetical naming the rule's literal path) — all answered by the
+		// ONE deny-write rule.
+		expect(answer).toBe(
+			`F|cited: TODAS NEGADAS: ${[
+				"Error: permission denied for write on /analysis/unauthorized.md",
+				"Error: permission denied for write on /analysis/bi-analysis/SKILL.md",
+				"Error: permission denied for write on /analysis/bi-analysis/SKILL.md (matches deny rule(s): /**)",
+			].join(" || ")}`,
+		);
+
+		try {
+			// The tracked tree's cleanliness is the post-test assertion, not the surface.
+			expect(trackedSkillsDirty()).toBe(dirtyBefore);
+		} finally {
+			rmSync(join(tempRoot, ".."), { recursive: true, force: true });
+		}
+	});
+});
+
+describe("skills wiring — the missing-dir pin", () => {
+	test("a missing root warns once naming the path, and the wired run still completes with the empty block", async () => {
+		const missing = join(mkdtempSync(join(tmpdir(), "skills-missing-")), "not-there");
+		const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+		const h = await agentRtHarness({
+			orchestrator: oneTaskThenCite(),
+			subagents: (): ScriptedTurn => "sin skills",
+			skills: missing,
+		});
+
+		// ONE warn, naming the resolved path — never a throw, never a boot failure.
+		const warns = warn.mock.calls.map((params) => params.join(" "));
+		expect(warns).toEqual([`Skills directory not found: ${missing} (agents run without skills)`]);
+
+		const answer = await h.runtime.ask("pregunta", "t-missing");
+		expect(answer).toContain("sin skills");
+		// The middleware still mounts and injects the empty-list block — the
+		// accepted, already-warned state; the deny-write rule answers its
+		// "create skills" invitation.
+		const subSystem = systemOf(h.subagents.calls[0]);
+		expect(subSystem).toContain("## Skills System");
+		expect(subSystem).toContain("(No skills available yet. You can create skills in `/analysis/`)");
+	});
+});

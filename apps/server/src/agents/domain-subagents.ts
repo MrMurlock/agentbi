@@ -74,12 +74,21 @@ export function asLangChainTool(record: KpiTool): unknown {
  * The tools share ONE `makeKpiTools` surface (one data layer, one loader — the
  * S2 invariants), and the `allowNativeSql` seam is governed here exactly as it
  * is at construction: `false` (default) is absence, not refusal.
+ *
+ * `skills` is a plain optional pass-through (a fifth POSITIONAL param — the
+ * group decision is the caller's, this file never names a deepagents-relative
+ * path): every spec carries it so its `SkillsMiddleware` exists at all —
+ * custom subagents do NOT inherit the orchestrator's skills — and NO spec ever
+ * declares its own `permissions`, which would REPLACE the inherited deny-write
+ * rule instead of merging with it. Undefined keeps the field out entirely: the
+ * spec shape stays the pre-skills one.
  */
 export async function buildDomainSubagentSpecs(
 	configLoader: ConfigLoader,
 	dataLayer: DataLayer,
 	model: SubAgent["model"],
 	options: MakeKpiToolsOptions = {},
+	skills?: readonly string[],
 ): Promise<SubAgent[]> {
 	const cfg = await configLoader.get();
 	const kpisByDomain = new Map<string, KPIDefinition[]>();
@@ -117,6 +126,9 @@ export async function buildDomainSubagentSpecs(
 			systemPrompt: subagentPrompt(domain, kpis),
 			tools: records.map(asLangChainTool) as SubAgent["tools"],
 			model,
+			// The group arrives whole (the boolean-with-undefined wiring above
+			// rests on empty arrays mounting nothing); omitted leaves the bag byte-identical.
+			...(skills ? { skills } : {}),
 		} satisfies SubAgent;
 	});
 }

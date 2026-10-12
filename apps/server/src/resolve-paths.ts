@@ -1,7 +1,7 @@
 /**
  * Where everything this app reads and writes lives.
  *
- * One function, five answers. Before this module the app had *three* answers to
+ * One function, six answers. Before this module the app had *three* answers to
  * "where is it": `config-path.ts` for the metric-layer root, a relative
  * `./data_example/…` literal inside the composition for the import inputs, and
  * `data-integration`'s own `DUCKDB_PATH`-or-`./data/bi.db` schema default for
@@ -49,6 +49,14 @@ export interface ResolvedPaths {
 	 * scanned file becomes a stamped identity.
 	 */
 	docs?: string;
+	/**
+	 * The tracked skills content root (`src/agents/skills`) — the directory the
+	 * runtime mounts its read-only `FilesystemBackend` over. Derived like the
+	 * database default, NOT env-overridable like the imports are: it is tracked
+	 * repo content, the agents-layer `prompts/` precedent, and an operator
+	 * variable could only name a tree that is not the one committed.
+	 */
+	skills: string;
 }
 
 /**
@@ -70,7 +78,7 @@ function configured(env: NodeJS.ProcessEnv, key: string): string | undefined {
 }
 
 /**
- * Resolve the five paths, from `env` over `base`.
+ * Resolve the six paths, from `env` over `base`.
  *
  * A configured path is taken **verbatim** — not normalized, not `resolve`d against
  * anything. The card's whole policy for a root that does not exist is "no guard:
@@ -92,5 +100,7 @@ export function resolvePaths(
 		schema: configured(env, "OPS_SCHEMA_PATH"),
 		excel: configured(env, "OPS_EXCEL_PATH"),
 		docs: configured(env, "DOCS_IMPORT_PATH"),
+		// The one derived answer with no env key: tracked content isn't operator-variable.
+		skills: join(base, "src", "agents", "skills"),
 	};
 }

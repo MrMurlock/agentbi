@@ -1,6 +1,6 @@
 ---
 name: reporte-anomalias
-descripcion: >
+description: >
   Procedimiento para redactar alertas de anomalías a partir de análisis y
   evaluaciones ya producidos. Se activa cuando se detecta una desviación que
   requiere atención.

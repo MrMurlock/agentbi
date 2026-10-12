@@ -81,3 +81,20 @@ bun run check-types           # fails on the repo-wide pre-existing pdf-parse er
 
 Long form: `../../docs/CONTEXT.md`, `../../docs/stories/` (the agent-runtime
 series S1–S4) and `../../docs/adr/`.
+
+
+## Skills
+
+```
+Orquestador
+   ├── Subagentes de dominio (comercial, inventario, …)
+   │       └── usan bi-analysis → producen análisis
+   │       └── pueden usar decision-support → producen evaluación de dominio
+   │
+   ├── decision-support (síntesis entre dominios, si aplica)
+   │
+   └── Subagente redactor
+           ├── reporte-ejecutivo
+           ├── reporte-anomalias
+           └── reporte-bajo-demanda
+```

@@ -19,6 +19,21 @@
  * omitted one gets a runtime-generated one — the REPL/session owns continuity,
  * the runtime only defaults it.
  *
+ * **Skills are one injected root; the group convention stays inside.** `skills`
+ * is the skills content directory (tracked tree, resolved by `resolvePaths`),
+ * and when present the runtime mounts ONE read-only `FilesystemBackend` over
+ * it: the deny-write permission both answers write/edit AND delete (delete is
+ * write-class in deepagents), `virtualMode` confines the backend to the
+ * skills tree, and the `"/analysis/"` group is handed to every domain subagent
+ * (`SubAgent.skills` — custom subagents do NOT inherit, so the spec must carry
+ * it) while the orchestrator gets none — it delegates; the skills are the
+ * doers' procedures. `undefined` wiring keeps TODAY's exact option bag: the
+ * default `StateBackend` graph, byte for byte. A missing skills root is not
+ * silent — the loader below never warns for an absent dir (its `ls` swallows
+ * errors into an empty listing) — so the wiring checks existence once and
+ * emits ONE `console.warn` naming the path, then proceeds wired: a repairable
+ * git-tracked tree is not an outage. The warn is stderr, before the REPL.
+ *
  * **Models are the conf roles, injected.** `models.orchestrator` drives the
  * top-level agent, `models.subagents` every domain subagent; the two MAY be
  * different instances/providers, decided by the caller reading conf's
@@ -31,8 +46,9 @@
  * remain the later swap of exactly this one expression.
  */
 
+import { existsSync } from "node:fs";
 import { MemorySaver } from "@langchain/langgraph";
-import { createDeepAgent, type DeepAgent, type SubAgent } from "deepagents";
+import { createDeepAgent, FilesystemBackend, type DeepAgent, type FilesystemPermission, type SubAgent } from "deepagents";
 import type { BaseLanguageModel } from "@langchain/core/language_models/base";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { ConfigLoader } from "config";
@@ -53,6 +69,13 @@ export interface AgentRuntimeDeps {
 	};
 	/** S2's registration-only seam, handed straight through to the tool surface. */
 	allowNativeSql?: boolean;
+	/**
+	 * The skills content ROOT, one path (resolved by `resolvePaths` as the
+	 * tracked `src/agents/skills` tree) — or `undefined` for today's graph.
+	 * The deepagents-relative group convention (`/analysis/` for the domain
+	 * subagents) is the runtime's own knowledge below, never main's payload.
+	 */
+	skills?: string;
 }
 
 export interface AgentRuntime {
@@ -82,25 +105,58 @@ export function lastAiText(state: { messages: BaseMessage[] }): string {
 	return "";
 }
 
+/** The deepagents-relative skill group the doers carry — after the skills root, this is runtime knowledge. S6's redactor adds its group here, later. */
+const DOMAIN_SKILL_SOURCES = ["/analysis/"] as const;
+
 /**
  * Assemble the runtime. The subagents are compiled with the conf's `subagents`
  * model and the orchestrator with its own — the two roles' divergence is a
  * conf decision this function simply carries.
+ *
+ * The skills seam, when wired: ONE read-only `FilesystemBackend` over the
+ * injected root (deny-write, which deepagents also reads as deny-delete),
+ * `/analysis/` passed to every domain subagent — a plain optional positional
+ * pass-through into `buildDomainSubagentSpecs`, not a group decision there.
  */
 export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentRuntime> {
 	const cfg = await deps.configLoader.get();
 	const toolOptions: MakeKpiToolsOptions = { allowNativeSql: deps.allowNativeSql };
+	// The wiring owns both shapes: the backend (which IS the fs-tool surface for
+	// every agent) and the permit list (a spec-level override would REPLACE the
+	// inherited rules — none of ours declares one, so they all inherit). Absent
+	// `skills` keeps every key off the bag: today's option bag, untouched.
+	const skillsOptions: { backend?: FilesystemBackend; permissions?: FilesystemPermission[] } = deps.skills
+		? {
+				backend: new FilesystemBackend({ rootDir: deps.skills, virtualMode: true }),
+				// `virtualMode` already confines every agent to the skills tree; the
+				// deny rule makes the tree read-only, and `delete` consults the SAME
+				// write-class rules (deepagents' delete tool reports the deny with
+				// its own parenthetical). First match wins; permissive default.
+				permissions: [{ operations: ["write"], paths: ["/**"], mode: "deny" }],
+			}
+		: {};
+	if (deps.skills && !existsSync(deps.skills)) {
+		// The loader can NEVER warn for a missing dir (its `ls` swallows errors
+		// into an empty listing and the skill list just comes back empty). One
+		// construction-time warn names the path; the ask keeps working, skill-less.
+		console.warn(`Skills directory not found: ${deps.skills} (agents run without skills)`);
+	}
 	const subagents: SubAgent[] = await buildDomainSubagentSpecs(
 		deps.configLoader,
 		deps.dataLayer,
 		deps.models.subagents,
 		toolOptions,
+		// `/analysis/` is OUR constant surfaced only when the seam is wired.
+		deps.skills ? DOMAIN_SKILL_SOURCES : undefined,
 	);
 	const agent: DeepAgent = createDeepAgent({
 		model: deps.models.orchestrator,
 		subagents,
 		systemPrompt: orchestratorPrompt(cfg.domains),
 		checkpointer: new MemorySaver(),
+		// No `skills` here: the orchestrator delegates, and a parent mount would
+		// paint the doers' procedures into the delegator's prompt.
+		...skillsOptions,
 	});
 
 	return {

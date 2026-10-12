@@ -1,6 +1,6 @@
 ---
 name: reporte-ejecutivo
-descripcion: >
+description: >
   Procedimiento para redactar reportes ejecutivos periódicos (diario, semanal,
   mensual, trimestral, semestral) a partir de análisis y evaluaciones ya
   producidos. Se activa cuando hay que resumir el estado del negocio en un
