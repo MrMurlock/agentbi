@@ -295,9 +295,10 @@ function fileBytes(dir: string): Map<string, string> {
 
 describe("boot — the guard", () => {
 	/**
-	 * The conf guard fires BEFORE the directory is created, so a fresh clone that
-	 * has not authored its gitignored conf.yaml fails with **no layer root left
-	 * behind**. There is nothing to generate into: no conf means no model identity.
+	 * The conf guard fires BEFORE the directory is created, so a root with no
+	 * conf.yaml fails the boot with **no layer root left behind** — the guard's
+	 * charge since the layer ships tracked is a missing/corrupted file. There is
+	 * nothing to generate into: no conf means no model identity.
 	 */
 	test("a missing conf.yaml throws, names the required section, and creates no directory", async () => {
 		const root = missingRoot();
@@ -698,7 +699,8 @@ describe("boot — the committed catalogue", () => {
 		]);
 
 		// Parse through the real loader, on a temp root seeded from the committed
-		// files — the layer itself stays untracked, asserted here and not relied on.
+		// files — the layer is TRACKED (73f6306); only layer.bak and reports/ are
+		// ignored. Seeded to a temp root so the committed files are asserted, not relied on.
 		const root = tempDir("committed-cat-");
 		mkdirSync(join(root, "domains"), { recursive: true });
 		cpSync(committed, join(root, "domains"), { recursive: true });
