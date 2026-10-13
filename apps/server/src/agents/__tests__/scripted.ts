@@ -32,6 +32,17 @@ import { type AgentRuntime, createAgentRuntime } from "../agent-runtime";
 export type ScriptedTurn =
 	| string
 	| { text: string }
+	/**
+	 * A reasoning turn: the provider surfaces chain-of-thought BEFORE the text.
+	 * Mind the mapping: the v3 event protocol only sees reasoning when it
+	 * reaches the message as a standard `reasoning` content block — exactly
+	 * what every provider's block translator produces when a reasoning surface
+	 * survives (the OpenAI translator, for one, turns
+	 * `additional_kwargs.reasoning` objects into it). A raw string in
+	 * `additional_kwargs` does NOT survive the chunk→event conversion, so the
+	 * fake plays the shape the mapping actually delivers.
+	 */
+	| { text: string; reasoning: string }
 	| { toolCalls: { name: string; args: Record<string, unknown>; id: string }[] };
 
 /** The callback a case scripts: decide the turn from the messages the model received. */
@@ -116,13 +127,18 @@ export class ScriptedChatModel extends BaseChatModel {
 		const turn = this.respond(messages);
 		// A raw string IS the final text; the object forms are the middle turns.
 		const text = typeof turn === "string" ? turn : (turn as { text?: string }).text ?? "";
+		const reasoning = typeof turn === "object" && turn !== null && "reasoning" in turn ? (turn.reasoning as string) : undefined;
 		const ai =
 			typeof turn === "object" && turn !== null && "toolCalls" in turn
 				? new AIMessage({
 						content: "",
 						tool_calls: turn.toolCalls.map((toolCall) => ({ ...toolCall, type: "tool_call" as const })),
 					})
-				: new AIMessage({ content: text });
+				: new AIMessage({
+						// A reasoning surface reaches the protocol as a standard block —
+						// see the ScriptedTurn note above.
+						content: reasoning !== undefined ? [{ type: "reasoning", reasoning }, { type: "text", text }] : text,
+					});
 		return {
 			generations: [
 				{

@@ -8,11 +8,14 @@
  * a per-question factory. S4's entry point owns the construction; `main.ts`
  * still knows nothing about it.
  *
- * **`ask` is the whole output contract (v7 simplification).** One question →
- * orchestrator → `task` → domain subagents → the plain final answer, through a
- * PLAIN `agent.invoke()` — no progress lines, no delegations harvesting, no
- * event stream: the machinery v7 removed, and its removal is why `ask` can be
- * one line.
+ * **`ask` is the whole output contract (v7 simplification), now streamed.**
+ * One question → orchestrator → `task` → domain subagents → the plain final
+ * answer. `streamRun` opens the deepagents v3 run and translates it into the
+ * typed `RunEvent` series (`run-stream.ts` — the ONE deepagents-risk holder),
+ * and `ask` is rebuilt ON TOP of it: it consumes the stream and returns exactly
+ * `run.done.answer`, so the two contracts cannot drift and either entry pays
+ * ONE graph run. The REPL consumes `ask` only; the SSE transport (card 4)
+ * consumes `streamRun` only.
  *
  * **The thread id is the caller's.** The checkpointer keys on it: same id
  * reuses the thread's state (continuity), a fresh one starts clean, and an
@@ -51,13 +54,16 @@ import { existsSync } from "node:fs";
 import { MemorySaver } from "@langchain/langgraph";
 import { createDeepAgent, FilesystemBackend, type DeepAgent, type FilesystemPermission, type SubAgent } from "deepagents";
 import type { BaseLanguageModel } from "@langchain/core/language_models/base";
-import type { BaseMessage } from "@langchain/core/messages";
 import type { ConfigLoader } from "config";
+import type { RunEvent } from "./run-events";
+import { runEventStream } from "./run-stream";
 import { buildDomainSubagentSpecs } from "./domain-subagents";
 import { buildRedactorSpec } from "./redactor";
 import { kpiDigest, orchestratorPrompt } from "./prompts-binding";
 import { type MakeKpiToolsOptions, ToolSurfaceError } from "./tools";
 import type { DataLayer } from "../data-access";
+
+export { lastAiText } from "./run-stream";
 
 export interface AgentRuntimeDeps {
 	/** The metric layer's loader, injected (no second construction — gate G3). */
@@ -103,27 +109,26 @@ export interface AgentRuntime {
 	/**
 	 * One question → orchestrator → task → domain subagents → the PLAIN final
 	 * answer. `threadId` is a caller-supplied argument (the REPL/session owns
-	 * it); omitted gets a runtime-generated one.
+	 * it); omitted gets a runtime-generated one. Built ON TOP of `streamRun`:
+	 * ONE graph run either way — `ask` returns exactly `run.done.answer`.
 	 */
 	ask(prompt: string, threadId?: string): Promise<string>;
+	/**
+	 * The same run as `ask`, as ONE ordered series of typed, transport-agnostic
+	 * events: `run.start` first, then the message / reasoning / tool /
+	 * subagent activity, then exactly one terminal (`run.done` with the answer
+	 * `ask` returns, or `run.failed`). The run is eager — dropping the consumer
+	 * does not abort it — and nothing here names any transport.
+	 *
+	 * Optional AT THE TYPE LEVEL only: the REPL suite's fake runtime is
+	 * untouchable-and-green (it asks, it never streams), while every runtime
+	 * this layer builds — the object card 4 consumes — carries the face.
+	 */
+	streamRun?(prompt: string, threadId?: string): AsyncIterable<RunEvent>;
 	/** One row per domain, with its KPI count — the live memo, read per call. */
 	listDomains(): Promise<{ id: string; name: string; kpis: number }[]>;
 	/** The KPI digest (id — name lines), scoped or whole layer; unknown domain is a repairable throw. */
 	listKpis(domainId?: string): Promise<string>;
-}
-
-/** The last AI turn of a finished run: the orchestrated answer, whatever the graph recorded before it. */
-export function lastAiText(state: { messages: BaseMessage[] }): string {
-	for (let index = state.messages.length - 1; index >= 0; index -= 1) {
-		const message = state.messages[index];
-		if (message?.getType() === "ai") {
-			// `.text` is the BaseMessage getter: a string content stays, a block
-			// array (several providers' default turn shape) flattens to its text —
-			// a live answer must resolve to words, never to an empty string.
-			return message.text ?? "";
-		}
-	}
-	return "";
 }
 
 /**
@@ -199,17 +204,28 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 		...skillsOptions,
 	});
 
+	// The runtime's ask/stream face: ONE graph run either way. `streamRun`
+	// opens the v3 run and translates it; `ask` CONSUMES that stream — exactly
+	// `run.done.answer` is returned, never a second invoke.
+	const streamRun = (prompt: string, threadId?: string): AsyncIterable<RunEvent> =>
+		runEventStream(agent, prompt, threadId ?? `ask-${crypto.randomUUID()}`);
 	return {
 		async ask(prompt: string, threadId?: string): Promise<string> {
-			const thread = threadId ?? `ask-${crypto.randomUUID()}`;
-			// PLAIN invoke — no projection, no events, no harvest: the answer IS the
-			// runtime's whole output (the v7 simplification, verbatim).
-			const state = await agent.invoke(
-				{ messages: [{ role: "user", content: prompt }] },
-				{ configurable: { thread_id: thread } },
-			);
-			return lastAiText(state as unknown as { messages: BaseMessage[] });
+			for await (const event of streamRun(prompt, threadId)) {
+				if (event.type === "run.done") {
+					return event.answer;
+				}
+				if (event.type === "run.failed") {
+					// The failure lane: the repl observes `errorMessage` — the failed
+					// run's message text, not a fake successful answer.
+					throw new Error(event.error);
+				}
+			}
+			// Unreachable while the projection contract holds (exactly one
+			// terminal, always emitted); the explicit throw keeps the signature honest.
+			throw new Error("The run stream ended without a terminal event.");
 		},
+		streamRun,
 		listDomains: async () => {
 			// The LIVE memo, both halves, exactly as the S2 tool surface reads it —
 			// no snapshot from construction time.

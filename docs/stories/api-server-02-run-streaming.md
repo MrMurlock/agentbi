@@ -86,3 +86,16 @@ export interface AgentRuntime {
 - **Emit LangChain message objects directly** (zero translation): couples every consumer to LangChain internals and forces the frontend to re-derive deltas — judged worse than the small envelope.
 - **`ask()` re-implemented as an independent plain invoke beside the stream**: the exact drift scenario 5 forbids; ask() consumes the stream instead (one graph run, either entry).
 - **AbortSignal option** (previous draft had it): removed per locked decision — client-drop-does-not-abort means no cancellation plumbing exists to model; adding it later would only ever add an options field.
+
+## Completion note (2026-10-13)
+
+Delivered as slices 1 + 2, then review-hardened. Evidence: `bun --filter=server run test` 265 pass / 0 fail across 22 files, `bun run check-types` 4/4 packages; the empirical probe (driving a real domain subagent whose `get_kpi` throws on an unknown id through `streamRun`) showed the error lane holds end-to-end.
+
+**Live probe (zen mimo-v2.5, recorded finding):** the provider's reasoning SURVIVES the LangChain mapping — it arrives as standard `reasoning` content blocks (→ `reasoning.delta` events with the text deltas' message id), with `additional_kwargs` empty; the legacy `.stream()` does NOT show the surface. `reasoning.delta` ships live, with graceful absence (zero events) for providers that never surface it — matching scenario 3 either way.
+
+**Review fixes that landed with the completion:**
+
+- **Tool-error lane (high):** langchain's tool-call transformer settles an errored call on BOTH promise lanes — `status` resolves `"error"` AND `output` rejects (even when the graph itself recovers via the ToolNode's error ToolMessage). The translation now observes the output lane unconditionally the moment the handle exists; the previously unobserved rejection escaped as an unhandled process rejection (Bun forced exit 1, dumping a langchain stack mid-run). Permanent test: throwing tool → errored `tool.end` at its emitter, exactly one `run.failed`, zero `unhandledRejection` events, channel silence.
+- **Failed stream open (low):** `await agent.streamEvents(...)` failing no longer escapes as an iterator throw with zero events — the open is guarded and the envelope always carries the outcome (`run.start` → `run.failed`); permanent test included.
+
+**Deviations that stuck:** `lastAiText` moved to `run-stream.ts` (the answer-extraction rides the stream's terminal; the agent-runtime suite re-imports it from there), and `streamRun` is optional AT THE TYPE LEVEL ONLY (`AgentRuntime.streamRun?`) — required so the untouchable `repl.test.ts` fake stays type-clean; every runtime this layer builds carries the face. Card 4 must reconcile the optionality: it consumes `streamRun` only, so transport code needs a non-null assertion or a runtime check naming the runtime as its seam.
