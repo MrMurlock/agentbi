@@ -25,6 +25,7 @@ salidas:
 - La herramienta inyecta los datos: el spec **NO lleva bloque `data`**.
 - Los nombres de los campos vienen de `describe_reference` (o del sample de `get_kpi`/`operate_reference`): cópialos exactamente (mayúsculas y guiones incluidos).
 - Solo se grafica una referencia con **≤ 5000 filas**; una serie mayor se filtra o agrega con `operate_reference` antes de graficar.
+- Si el KPI detrás de la referencia declara un `visualizationType` (visible en `list_kpis`), deja que ese tipo declarado dirija la elección del `mark`: `line`/`area` → `line`; `bar`/`grouped_bar`/`stacked_bar` → `bar`; `pie`/`donut` → `arc`; `histogram`/`scatter`/`heatmap` → usa la receta equivalente de la sección 3; `card`, `table`, `gauge`, `treemap`, `waterfall` no se grafican con estas recetas — responde con la cifra o la tabla en su lugar.
 - `title?` entra al spec como el título del gráfico: Vega-Lite lo renderiza sobre la figura. No afecta el id ni los datos; inclúyelo siempre con significado, para que un gráfico vacío al menos esté rotulado.
 
 ## 2. Anatomía mínima del spec

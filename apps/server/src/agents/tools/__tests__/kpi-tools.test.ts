@@ -169,7 +169,6 @@ interface MemoryHarness {
 }
 
 async function memoryHarness(options: {
-	session?: () => string | undefined;
 	sampleLimit?: number;
 	alsoCustomers?: boolean;
 	allowNativeSql?: boolean;
@@ -183,7 +182,6 @@ async function memoryHarness(options: {
 	}
 	const loader = new Loader(root);
 	const tools = makeKpiTools(loader, data, {
-		session: options.session,
 		sampleLimit: options.sampleLimit,
 		allowNativeSql: options.allowNativeSql,
 	});
@@ -474,8 +472,46 @@ describe("get_kpi — any KPI id (not domain-locked)", () => {
 	});
 });
 
+describe("per-invoke session booking (no construction-time session)", () => {
+	/** The derived reference the spies resolve to; its shape matters only to readSample's mock. */
+	const spyReference = {
+		id: "ref_spy",
+		kind: "derived" as const,
+		schema: [],
+		rowCount: 1,
+		provenance: "ventas",
+		createdAt: "2025-01-01T00:00:00.000Z",
+	};
+
+	/** query (get_kpi's booking point) and read (its sample) recorded, everything else untouched. */
+	function spyBookings(h: { data: DataIntegration }) {
+		return {
+			query: jest.spyOn(h.data, "query").mockResolvedValue(spyReference),
+			read: jest.spyOn(h.data, "read").mockResolvedValue({ rows: [], schema: [], rowCount: 0 }),
+		};
+	}
+
+	test("get_kpi books the invoke context's sessionId onto its derived operation", async () => {
+		const h = await memoryHarness();
+		const spies = spyBookings(h);
+
+		await h.tools.getKpi.invoke({ kpiId: "money_moved" }, { sessionId: "repl-x" });
+
+		expect(spies.query.mock.lastCall?.[3]).toEqual({ tag: "kpi:money_moved", session: "repl-x" });
+	});
+
+	test("an invoked get_kpi WITHOUT the context stays unbooked — the session is per-call data", async () => {
+		const h = await memoryHarness();
+		const spies = spyBookings(h);
+
+		await h.tools.getKpi.invoke({ kpiId: "money_moved" });
+
+		expect(spies.query.mock.lastCall?.[3]).toEqual({ tag: "kpi:money_moved", session: undefined });
+	});
+});
+
 describe("operate_reference — the merged dispatch", () => {
-	/** AC 3: the right facade call with `{ session }` — witnessed through a spy, join with two operands. */
+	/** AC 3: the right facade call with the per-invoke `{ session }` — witnessed through a spy, join with two operands. */
 	test("each operation dispatches to the right facade call with the option bag", async () => {
 		const reference = {
 			id: "ref_spy",
@@ -485,7 +521,7 @@ describe("operate_reference — the merged dispatch", () => {
 			provenance: "ventas",
 			createdAt: "2025-01-01T00:00:00.000Z",
 		};
-		const h = await memoryHarness({ session: () => "thread-42", alsoCustomers: true });
+		const h = await memoryHarness({ alsoCustomers: true });
 		enqueueSample(h.store, []);
 
 		const spies = {
@@ -497,31 +533,34 @@ describe("operate_reference — the merged dispatch", () => {
 			read: jest.spyOn(h.data, "read").mockResolvedValue({ rows: [], schema: [], rowCount: 0 }),
 		};
 
+		// The per-invoke context IS the session supplier (ADR-0003's channel):
+		// every derived operation of these calls is booked to "thread-42".
+		const context = { sessionId: "thread-42" };
 		await h.tools.operateReference.invoke({
 			operation: "filter",
 			referenceId: "orders",
 			conditions: [{ field: "amount", operator: "gt", value: 10 }],
-		});
+		}, context);
 		await h.tools.operateReference.invoke({
 			operation: "aggregate",
 			referenceId: "orders",
 			groupBy: ["region"],
 			aggregations: { revenue: { fn: "sum", field: "amount" } },
-		});
+		}, context);
 		await h.tools.operateReference.invoke({
 			operation: "join",
 			referenceId: "orders",
 			rightReferenceId: "customers",
 			joinType: "inner",
 			on: [{ leftField: "order_id", rightField: "order_id" }],
-		});
+		}, context);
 		await h.tools.operateReference.invoke({
 			operation: "sample",
 			referenceId: "orders",
 			size: 5,
 			method: "random",
 			seed: 7,
-		});
+		}, context);
 
 		expect(spies.filter.mock.lastCall?.[0]).toBe("orders");
 		expect(spies.filter.mock.lastCall?.[2]).toEqual({ session: "thread-42" });
@@ -1140,6 +1179,66 @@ describe("operate_reference — engine semantics (real DuckDB)", () => {
 			);
 		} finally {
 			await second.close();
+		}
+	});
+});
+
+describe("read_reference — paging (real DuckDB)", () => {
+	let paths: string[] = [];
+
+	afterEach(() => {
+		while (paths.length > 0) {
+			rmSync(paths.pop() as string, { force: true });
+		}
+	});
+
+	function duckdbFacade(): DataIntegration {
+		const file = join(tempDir("kpitools-read-"), "read.db");
+		paths.push(file, `${file}.wal`);
+		return new DataIntegration({ config: { structured: { databasePath: file } } });
+	}
+
+	test("limit+offset returns the paged slice; no offset stays byte-identical to the pre-paging default", async () => {
+		const data = duckdbFacade();
+		try {
+			await data.ingest({ type: "csv", content: CSV }, { id: "orders" });
+			const tools = makeKpiTools(new Loader(writeConfigRoot()), data);
+
+			const paged = (await tools.readReference.invoke({ referenceId: "orders", limit: 5, offset: 10 })) as {
+				rows: Record<string, unknown>[];
+			};
+			// The paged window IS the slice the kernel's own read returns for the
+			// same options — the tool is a pass-through, and the slice is the
+			// engine's row-ordered tail.
+			expect(paged.rows).toEqual((await data.read("orders", { limit: 5, offset: 10 })).rows);
+			expect(paged.rows.map((row) => Number(row.order_id))).toEqual([11, 12, 13, 14, 15]);
+
+			// No offset → byte-identical to today: the tool's cap, the same rows
+			// the facade returns for that limit, no OFFSET clause of its own.
+			const unpaged = (await tools.readReference.invoke({ referenceId: "orders" })) as {
+				rows: Record<string, unknown>[];
+				schema: unknown[];
+			};
+			expect(unpaged.rows).toHaveLength(10);
+			expect(unpaged.rows).toEqual((await data.read("orders", { limit: 10 })).rows);
+		} finally {
+			await data.close();
+		}
+	});
+
+	test("a negative offset fails the input schema before the facade is reached", async () => {
+		const data = duckdbFacade();
+		try {
+			await data.ingest({ type: "csv", content: CSV }, { id: "orders" });
+			const tools = makeKpiTools(new Loader(writeConfigRoot()), data);
+			const read = jest.spyOn(data, "read");
+
+			const refusal = await failureOf(() => tools.readReference.invoke({ referenceId: "orders", offset: -1 }));
+
+			expect(refusal).toBeInstanceOf(ToolInputParsingError);
+			expect(read).not.toHaveBeenCalled();
+		} finally {
+			await data.close();
 		}
 	});
 });

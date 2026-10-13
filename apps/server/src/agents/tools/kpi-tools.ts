@@ -12,10 +12,13 @@
  * `configLoader.get()` on every call, so a layer the writer refreshed is served
  * by the next tool call — no snapshot is ever taken, mirroring the boot serve.
  *
- * **Sessions and provenance.** `options.session` supplies the thread id the
- * caller books; every agent-created operation carries it through the facade's
- * `{ session }`, get_kpi's tag stays `kpi:<id>`, and derived operations inherit
- * parent provenance from the facade.
+ * **Sessions and provenance.** Every tool's `invoke` takes an OPTIONAL
+ * `{ sessionId }` context: the adapter forwards the graph's thread id per
+ * invocation (ADR-0003's closed session channel), and every agent-created
+ * operation books it through the facade's `{ session }` — get_kpi's tag stays
+ * `kpi:<id>`, and derived operations inherit their parent's provenance from the
+ * facade. No context means unbooked: the session is per-call data, never
+ * construction state.
  *
  * **Injection prevention is bind-only.** KPI parameter values never meet SQL
  * text: they reach `bindNamedParameters` (the package's one binder) and the
@@ -78,8 +81,6 @@ export interface MakeKpiToolsOptions {
 	 * by `SAMPLE_CAP`; `read_reference`'s explicit limit reaches 100.
 	 */
 	sampleLimit?: number;
-	/** Supplies the session (thread) id on every agent-created operation; undefined means unbooked. */
-	session?: () => string | undefined;
 }
 
 /**
@@ -88,12 +89,17 @@ export interface MakeKpiToolsOptions {
  * into an agent runtime (S3) receives this without the module importing it;
  * input validation is the tool's own parse, so a raw payload cannot bypass the
  * schemas it declares.
+ *
+ * The optional second argument of `invoke` is the per-invoke session channel:
+ * the adapter translates the graph's thread id into `{ sessionId }`, and this
+ * layer never names the graph config shape. Direct callers (tests, REPL-level
+ * probes) omit it and the operation stays unbooked.
  */
 export interface KpiTool<O = unknown> {
 	name: string;
 	description: string;
 	schema: z.ZodTypeAny;
-	invoke: (input: unknown) => Promise<O>;
+	invoke: (input: unknown, context?: { sessionId?: string }) => Promise<O>;
 }
 
 /** `list_kpis`' payload: the declared facts of every KPI in one domain. */
@@ -175,7 +181,6 @@ export function makeKpiTools(
 	dataLayer: DataIntegration,
 	options: MakeKpiToolsOptions = {},
 ): KpiTools {
-	const session = options.session ?? (() => undefined);
 	const sampleLimit = Math.min(options.sampleLimit ?? SAMPLE_CAP, SAMPLE_CAP);
 
 	/** Always the live memo — the serve-side contract, never a snapshot. */
@@ -229,7 +234,7 @@ export function makeKpiTools(
 			"Execute a KPI's certified SQL with its declared parameters; returns a derived reference, a " +
 			"sample, and the bound statement. Not domain-locked: any KPI id in the layer.",
 		schema: GetKpiInputSchema,
-		invoke: async (raw) => {
+		invoke: async (raw, context) => {
 			const input: GetKpiInput = parseToolInput(GetKpiInputSchema, raw);
 			const kpi = await kpiById(input.kpiId);
 			const values = coerceParameters(kpi, input.parameters ?? {});
@@ -244,7 +249,7 @@ export function makeKpiTools(
 			const reference = await withToolError(() =>
 				dataLayer.query(undefined, bound.sql, bound.parameters, {
 					tag: `kpi:${kpi.id}`,
-					session: session(),
+					session: context?.sessionId,
 				}),
 			);
 			// A read failure is an engine failure, not a silent empty sample: the
@@ -277,13 +282,18 @@ export function makeKpiTools(
 
 	const readReference: KpiTool<unknown> = {
 		name: "read_reference",
-		description: "Read up to 10 rows (max 100) of a reference, in row order.",
+		description:
+			"Read rows of a reference in row order (up to 10 by default, max 100); " +
+			"pass offset to page past the first rows without re-deriving anything.",
 		schema: ReadReferenceInputSchema,
 		invoke: async (raw) => {
 			const input: ReadReferenceInput = parseToolInput(ReadReferenceInputSchema, raw);
-			return withToolError(() =>
-				dataLayer.read(input.referenceId, { limit: Math.min(input.limit ?? sampleLimit, 100) }),
-			);
+			const options: { limit: number; offset?: number } = { limit: Math.min(input.limit ?? sampleLimit, 100) };
+			if (input.offset !== undefined) {
+				options.offset = input.offset;
+			}
+			// No offset → byte-identical to the pre-paging contract: the first rows.
+			return withToolError(() => dataLayer.read(input.referenceId, options));
 		},
 	};
 
@@ -293,17 +303,16 @@ export function makeKpiTools(
 			"Derive a reference from another: filter, aggregate, join, or sample. " +
 			"Input is a discriminated union on `operation`.",
 		schema: OperateInputSchema,
-		invoke: async (raw) => {
+		invoke: async (raw, context) => {
 			const input: OperateInput = parseToolInput(OperateInputSchema, raw);
-			const reference = await withToolError(() => derive(input));
+			const reference = await withToolError(() => derive(input, context?.sessionId));
 			const sample = await withToolError(() => readSample(reference.id));
 			return { operation: input.operation, reference, sample };
 		},
 	};
 
 	/** The merged tool's single dispatch choke point; joins pass both operands through. */
-	async function derive(input: OperateInput): Promise<DataReference> {
-		const sessionKey = session();
+	async function derive(input: OperateInput, sessionKey?: string): Promise<DataReference> {
 		try {
 			switch (input.operation) {
 				case "filter":

@@ -26,6 +26,7 @@
  */
 
 import { tool } from "@langchain/core/tools";
+import type { RunnableConfig } from "@langchain/core/runnables";
 import { z } from "zod";
 import type { ConfigLoader, DomainDefinition, KPIDefinition } from "config";
 import type { DataLayer } from "../data-access";
@@ -48,6 +49,12 @@ type DomainToolName = (typeof DOMAIN_TOOL_NAMES)[number];
  * The record stays the owner: name, description and schema are copied, the
  * runtime calls the record's `invoke` (S2's parse + error table intact).
  *
+ * The per-invoke session channel is wired HERE, the one place the graph's
+ * config shape is named: the graph hands every tool call its own
+ * `RunnableConfig`, and `configurable.thread_id` (ADR-0003's thread id) is
+ * forwarded as the record's `{ sessionId }`. No config → `undefined` — the
+ * operation stays unbooked, same as before the channel existed.
+ *
  * The schema crosses as PLAIN JSON SCHEMA, converted once here: deepagents
  * converts tool schemas through its own (older) zod copy, and handing it our
  * zod instances trips the cross-version JSON-schema processor. A static
@@ -56,7 +63,8 @@ type DomainToolName = (typeof DOMAIN_TOOL_NAMES)[number];
  */
 export function asLangChainTool(record: KpiTool): unknown {
 	return tool(
-		async (input: unknown) => await record.invoke(input),
+		async (input: unknown, config: RunnableConfig) =>
+			await record.invoke(input, { sessionId: config?.configurable?.thread_id }),
 		{
 			name: record.name,
 			description: record.description,

@@ -8,8 +8,15 @@
  * ~40 lines these schemas occupy. What is excluded is excluded ON PURPOSE and
  * re-derivable from the kernel types: per-condition `or` groups, limits above
  * 1000, sample sizes above 10 000, any SQL-shaped input (that is the
- * `allowNativeSql` seam), and the facade's input plumbing (`alias` inside an
- * aggregation stays caller-owned — the tool aliases by the record key).
+ * `allowNativeSql` seam), `where`/`sort` on `read_reference` (the aggregation
+ * vocabulary lives in `operate_reference`), and the facade's input plumbing
+ * (`alias` inside an aggregation stays caller-owned — the tool aliases by the
+ * record key).
+ *
+ * The mirror's one deliberate ADDITION: `read_reference.offset` (kernel
+ * `ReadOptions.offset`) is now exposed, so the model can page to later rows
+ * instead of seeing only the first N — kernel paging plus `operate_reference`'s
+ * `sample method:"last"` close the reach-the-tail hole together.
  *
  * `strict()` everywhere: an operation the kernel could not express must not
  * reach the tool as a silently-dropped extra field.
@@ -140,6 +147,8 @@ export const ReadReferenceInputSchema = z
 	.object({
 		referenceId: z.string().min(1),
 		limit: z.number().int().min(1).max(100).optional(),
+		/** Rows to skip before reading; omitted means the first rows (row order unchanged). */
+		offset: z.number().int().min(0).optional(),
 	})
 	.strict();
 export type ReadReferenceInput = z.infer<typeof ReadReferenceInputSchema>;

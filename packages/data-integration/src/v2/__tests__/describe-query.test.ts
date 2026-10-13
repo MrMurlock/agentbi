@@ -97,6 +97,40 @@ describe("describe: per-field statistics (real DuckDB)", () => {
 	});
 });
 
+describe("describe: query-derived references carry real type strings (regression)", () => {
+	test("query-derived schema reports canonical DuckDB type strings, never '[object Object]'", async () => {
+		const data = makeRealFacade();
+		try {
+			await data.ingest({ type: "csv", content: ORDERS_CSV }, { id: "orders" });
+			const kpi = await data.query("orders", 'SELECT region, SUM(amount) AS total FROM "orders" GROUP BY region', []);
+			const types = Object.fromEntries(kpi.schema.map((column) => [column.name, column.type]));
+			expect(types.region).toBe("VARCHAR");
+			expect(types.total).toMatch(/^(DOUBLE|FLOAT|REAL|DECIMAL)/i);
+			for (const column of kpi.schema) {
+				expect(column.type.length).toBeGreaterThan(0);
+				expect(column.type.includes("object Object")).toBe(false);
+			}
+		} finally {
+			await data.close();
+		}
+	});
+
+	test("describe on a query-derived reference produces numeric statistics (mean/median/stddev)", async () => {
+		const data = makeRealFacade();
+		try {
+			await data.ingest({ type: "csv", content: ORDERS_CSV }, { id: "orders" });
+			const kpi = await data.query("orders", 'SELECT region, SUM(amount) AS total FROM "orders" GROUP BY region', []);
+			const description = await data.describe(kpi);
+			const total = description.statistics.total;
+			expect(total.mean).toBeDefined();
+			expect(total.median).toBeDefined();
+			expect(typeof total.stddev).toBe("number");
+		} finally {
+			await data.close();
+		}
+	});
+});
+
 describe("query: user-defined parameterized SQL (real DuckDB)", () => {
 	test("executes KPI-style SQL, returns derived reference, reads via bound execution", async () => {
 		const data = makeRealFacade();

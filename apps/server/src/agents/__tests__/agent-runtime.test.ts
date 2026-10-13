@@ -15,7 +15,7 @@
  *   `list_*` helpers, and one full tool roundtrip INSIDE the graph.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,9 +28,9 @@ import {
 	ScriptedChatModel,
 	writeConfigRoot,
 } from "./scripted";
-import { buildDomainSubagentSpecs, DOMAIN_TOOL_NAMES } from "../domain-subagents";
+import { asLangChainTool, buildDomainSubagentSpecs, DOMAIN_TOOL_NAMES } from "../domain-subagents";
 import { lastAiText } from "../agent-runtime";
-import { ToolSurfaceError } from "../tools";
+import { ToolSurfaceError, makeKpiTools } from "../tools";
 
 /** The scripted orchestrator: ONE task call, then the aggregate citing the subagent's reply. */
 function oneTaskThenAggregate(
@@ -285,6 +285,55 @@ describe("the domain subagent specs", () => {
 				expect(text.includes(keyword)).toBe(false);
 			}
 		}
+	});
+});
+
+describe("the adapter's per-invoke session channel", () => {
+	/** The derived reference the spying query resolves to; only readSample's mock cares about its shape. */
+	const spyReference = {
+		id: "ref_spy",
+		kind: "derived" as const,
+		schema: [],
+		rowCount: 1,
+		provenance: "ventas",
+		createdAt: "2025-01-01T00:00:00.000Z",
+	};
+
+	async function adapterHarness() {
+		const root = writeConfigRoot();
+		const { DataIntegration } = await import("data-integration");
+		const configModule = await import("config");
+		const loader = new configModule.ConfigLoader(root) as ConfigLoader;
+		const dataLayer = new DataIntegration({ engines: { structured: new MemoryStructuredStore() } });
+		return { dataLayer, tools: makeKpiTools(loader, dataLayer) };
+	}
+
+	test("a fake RunnableConfig's thread_id flows through the adapter into the facade's { session }", async () => {
+		const { dataLayer, tools } = await adapterHarness();
+		const adapted = asLangChainTool(tools.getKpi) as {
+			invoke: (input: unknown, config?: unknown) => Promise<unknown>;
+		};
+		const query = jest.spyOn(dataLayer, "query").mockResolvedValue(spyReference);
+		jest.spyOn(dataLayer, "read").mockResolvedValue({ rows: [], schema: [], rowCount: 0 });
+
+		// The graph's own hand-in: every tool call receives its RunnableConfig,
+		// `configurable.thread_id` is the run's conversation thread.
+		await adapted.invoke({ kpiId: "money_moved" }, { configurable: { thread_id: "repl-adapter-1" } });
+
+		expect(query.mock.lastCall?.[3]).toEqual({ tag: "kpi:money_moved", session: "repl-adapter-1" });
+	});
+
+	test("no config and no direct context → the operation stays unbooked (session undefined)", async () => {
+		const { dataLayer, tools } = await adapterHarness();
+		const adapted = asLangChainTool(tools.getKpi) as {
+			invoke: (input: unknown, config?: unknown) => Promise<unknown>;
+		};
+		const query = jest.spyOn(dataLayer, "query").mockResolvedValue(spyReference);
+		jest.spyOn(dataLayer, "read").mockResolvedValue({ rows: [], schema: [], rowCount: 0 });
+
+		await adapted.invoke({ kpiId: "money_moved" });
+
+		expect(query.mock.lastCall?.[3]).toEqual({ tag: "kpi:money_moved", session: undefined });
 	});
 });
 

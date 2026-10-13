@@ -118,7 +118,12 @@ export class DuckDBStructuredEngine implements StructuredStore {
 			const result = await this.conn().run(`SELECT * FROM (${sql}) AS __di_q LIMIT 0`, parameters.map(toDuckDBValue));
 			return result.columnNames().map((name, index) => ({
 				name,
-				type: String(result.columnTypeJson(index)),
+				// The type object's toString() is the same spelling information_schema
+				// reports for stored tables ("BIGINT", "VARCHAR", "DECIMAL(10,2)", …),
+				// so query-derived and table-derived schema strings stay interchangeable.
+				// columnTypeJson() returns a descriptor OBJECT and stringifies as
+				// "[object Object]" — that was the bug.
+				type: result.columnType(index).toString(),
 			}));
 		} catch (error) {
 			throw new OperationError(`Failed to describe query: ${sql.slice(0, 120)}`, { cause: error });
