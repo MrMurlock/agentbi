@@ -54,6 +54,7 @@ encoding: { x: { field: mes, type: nominal }, y: { field: total, type: quantitat
 
 `create_plot({ referenceId: "<id>", spec: <object>, title?: "<texto>" })` → devuelve `{ id, path }`.
 La habilidad fija este contrato deliberadamente: create_plot es una herramienta de la aplicación, y esta skill enseña cómo invocarla.
+El `id` devuelto es un token de traspaso: repórtalo siempre junto al título del gráfico (el orquestador lo reenvía al reporte como `plot:<id>` y nunca lo expone como código suelto al usuario).
 
 ## 5. Modos de falla frecuentes
 
