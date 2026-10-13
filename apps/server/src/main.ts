@@ -27,6 +27,7 @@ import { openDataLayer } from "./data-access";
 import { resolvePaths } from "./resolve-paths";
 import { buildEmbeddingFunction } from "./embeddings";
 import { resolveReportsDir } from "./reports-dir";
+import { resolvePlotsDir } from "./plots-dir";
 import { createAgentRuntime } from "./agents/agent-runtime";
 import { roleModel, createChatModel } from "./agents/chat-model";
 import { oneShotQuestion, runRepl } from "./agents/repl";
@@ -64,6 +65,11 @@ const runtime = await createAgentRuntime({
 	// operator's optional conf `reports:` override composed here — the same
 	// kind of conf-read composition as `buildEmbeddingFunction(conf)` above.
 	reportsDir: resolveReportsDir(result.config.conf, paths.reports),
+	// The plots write root (the create_plot tool): the resolver's derived
+	// default, with an operator's optional conf `plots:` override composed
+	// here — the same kind of conf-read composition as `buildEmbeddingFunction`
+	// above.
+	plotsDir: resolvePlotsDir(result.config.conf, paths.plots),
 	// The tracked skills tree, ONE root path — the runtime owns the backend,
 	// the permissions and the group conventions (`/analysis/` domains,
 	// `/reporting/` redactor); main never names deepagents-relative paths (the

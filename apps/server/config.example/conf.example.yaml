@@ -97,3 +97,16 @@ llm:
 #
 # reports:
 #   path: /srv/agentbi/reportes
+
+# OPTIONAL whole key — where the domain subagents' create_plot tool writes the
+# SVG renders it composes from Vega-Lite specs. The id-only contract
+# (`plot:<16hex>`) is what reports embed; the directory IS the frontend's
+# future integration point (its own plot resource route resolves the ids).
+# Absent, the derived default applies: `apps/server/plots`
+# (apps/server/src/resolve-paths.ts, the resolver, composed in main.ts).
+# Present, the `path` REPLACES it — an ABSOLUTE value verbatim, a relative one
+# against the process's cwd. Generated artifacts, untracked like reports/:
+# dedupe by construction (content-addressed ids), no lifecycle.
+#
+# plots:
+#   path: /srv/agentbi/graficos

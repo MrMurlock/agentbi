@@ -386,5 +386,21 @@ export const ConfDefinitionSchema = z.object({
 			path: z.string().min(1),
 		})
 		.optional(),
+	/**
+	 * OPTIONAL whole key — where the `create_plot` tool writes the SVG
+	 * renders it composes (the frontend's future integration point). Absent
+	 * means the resolver's derived default applies (`<base>/plots`,
+	 * `apps/server/src/resolve-paths.ts` — the app's one statement of where
+	 * things are); present, the `path` REPLACES it: an absolute value
+	 * verbatim, a relative one against the process cwd — the taken-verbatim
+	 * contract every operator-given path keeps (the composition lives in the
+	 * app, `src/plots-dir.ts`, mirroring `src/reports-dir.ts`). Identity
+	 * only, like `reports:` above: this names a location, never a permission.
+	 */
+	plots: z
+		.object({
+			path: z.string().min(1),
+		})
+		.optional(),
 });
 export type ConfDefinition = z.infer<typeof ConfDefinitionSchema>;

@@ -60,7 +60,7 @@ La skill **no nombra documentos concretos**. Se apoya en la capacidad de recuper
 
 ## 5. Capacidades requeridas
 
-El agente debe poder, sin que la skill fije nombres de herramientas:
+El agente debe poder, sin que esta skill de capacidad fije nombres de herramientas (las skills que enseñan a invocar una herramienta propia de la aplicación —como la habilidad de graficación— SÍ fijan ese contrato de invocación; esta regla rige solo para las skills de capacidad):
 - consultar el catálogo de KPI y sus definiciones;
 - inspeccionar referencias de datos (esquema, metadatos, cobertura);
 - inspeccionar el esquema general de datos cuando sea necesario;

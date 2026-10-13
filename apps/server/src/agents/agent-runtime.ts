@@ -82,6 +82,12 @@ export interface AgentRuntimeDeps {
 	 * WHERE that is; it just hands the one path to the redactor's tool.
 	 */
 	reportsDir: string;
+	/**
+	 * The resolved plots directory the `create_plot` tool writes its SVG
+	 * renders into — composed exactly like `reportsDir` (`src/plots-dir.ts`),
+	 * injected, not resolved here: the runtime owns nothing about WHERE that is.
+	 */
+	plotsDir: string;
 	/** S2's registration-only seam, handed straight through to the tool surface. */
 	allowNativeSql?: boolean;
 	/**
@@ -165,6 +171,8 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 		deps.dataLayer,
 		deps.models.subagents,
 		toolOptions,
+		// The plots dir rides beside the tool options — the eighth tool's one path.
+		deps.plotsDir,
 		// `/analysis/` is OUR constant surfaced only when the seam is wired.
 		deps.skills ? DOMAIN_SKILL_SOURCES : undefined,
 	);
@@ -172,7 +180,15 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 	// `DOMAIN_TOOL_NAMES` member — and joins the delegation list beside it: its
 	// ONE tool writes into the injected reports dir, its skills group is the
 	// agent layer's `/reporting/`, and its model is the caller's third role.
-	subagents.push(buildRedactorSpec({ model: deps.models.reportWriter, reportsDir: deps.reportsDir }));
+	subagents.push(
+		buildRedactorSpec({
+			model: deps.models.reportWriter,
+			reportsDir: deps.reportsDir,
+			// The plots dir rides beside reportsDir: the redactor's one tool
+			// validates `plots` ids against it (it never writes there).
+			plotsDir: deps.plotsDir,
+		}),
+	);
 	const agent: DeepAgent = createDeepAgent({
 		model: deps.models.orchestrator,
 		subagents,

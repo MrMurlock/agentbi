@@ -25,6 +25,14 @@ export {
 	withToolError,
 } from "./errors";
 export { makeContextTools } from "./context-tools";
+export {
+	type CreatePlotInput,
+	CreatePlotInputSchema,
+	type PlotRenderer,
+	type PlotResult,
+	type PlotRowsGetter,
+	makePlotTools,
+} from "./plot-tools";
 export { makeReportTools, type MakeReportToolsOptions, REPORT_CLASSES, type ReportInput, ReportInputSchema } from "./report-tools";
 export {
 	type DescribeDatabaseInput,

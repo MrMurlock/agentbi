@@ -5,7 +5,7 @@
  * Two roots, split on safety:
  * - The **tracked tree** (`src/agents/skills`, import.meta.dir-relative —
  *   `__tests__` is the sanctioned G1 exemption) mounts for the DISCLOSURE pins:
- *   the `## Skills System` block, the two analysis names, the backend-relative
+ *   the `## Skills System` block, the three analysis names, the backend-relative
  *   paths. Nothing in these runs writes; read_file is never even scripted.
  * - A **throwaway temp copy** of one skill dir mounts for the DESTRUCTIVE pins:
  *   `write_file`/`edit_file`/`delete` go through the middleware-built tools of a
@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe("skills wiring — the disclosure pins (tracked tree, read-only use)", () => {
-	test("wired: the subagent's system message carries ## Skills System with the two analysis skills and their paths", async () => {
+	test("wired: the subagent's system message carries ## Skills System with the three analysis skills and their paths", async () => {
 		expect(existsSync(TRACKED_SKILLS)).toBe(true);
 		const h = await agentRtHarness({
 			orchestrator: oneTaskThenCite(),
@@ -77,6 +77,10 @@ describe("skills wiring — the disclosure pins (tracked tree, read-only use)", 
 		expect(subSystem).toContain("- **decision-support**:");
 		expect(subSystem).toContain("/analysis/bi-analysis/SKILL.md");
 		expect(subSystem).toContain("/analysis/decision-support/SKILL.md");
+		// The plotting skill rides the same group source — its disclosure line and
+		// its backend-relative path are pinned by name, like the two siblings.
+		expect(subSystem).toContain("- **plotting**:");
+		expect(subSystem).toContain("/analysis/plotting/SKILL.md");
 		// Group-parent source convention: the paths sit under one `/analysis/` group,
 		// rendered as the group's own labeled skills source.
 		expect(subSystem).toContain("**Analysis Skills**: `/analysis/`");
@@ -108,13 +112,20 @@ describe("skills wiring — the spec pins (the specs the runtime is composed fro
 		specs: Awaited<ReturnType<typeof buildDomainSubagentSpecs>>;
 	}
 
+	/** A throwaway plots dir beside each construction (dirs are per-test-run temp files). */
+	function plotDir(): string {
+		const dir = join(mkdtempSync(join(tmpdir(), "skills-plots-")), "plots");
+		mkdirSync(dir, { recursive: true });
+		return dir;
+	}
+
 	async function specHarness(skills?: readonly string[]): Promise<SpecHarness> {
 		const loader = new (await import("config")).ConfigLoader(writeConfigRoot()) as ConfigLoader;
 		const dataLayer = new DataIntegration({
 			engines: { structured: new MemoryStructuredStore() },
 		});
 		const model = new ScriptedChatModel({ role: "subagents", respond: (): ScriptedTurn => "S" });
-		const specs = await buildDomainSubagentSpecs(loader, dataLayer, model, {}, skills);
+		const specs = await buildDomainSubagentSpecs(loader, dataLayer, model, {}, plotDir(), skills);
 		return { loader, specs };
 	}
 

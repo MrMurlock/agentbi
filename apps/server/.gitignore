@@ -42,3 +42,7 @@ config/kpis/layer.bak
 # Reports the redactor's write_report tool delivers (.md files the future
 # frontend will render): generated user deliverables, like the layer above.
 reports/
+
+# SVG renders the domain subagents' create_plot tool composes: generated
+# artifacts, like reports/ above.
+plots/

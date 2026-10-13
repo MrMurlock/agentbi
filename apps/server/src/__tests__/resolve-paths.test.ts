@@ -1,7 +1,7 @@
 /**
  * Where things live, and where they are not.
  *
- * The resolver is the app's one statement of seven locations, so its cases are
+ * The resolver is the app's one statement of eight locations, so its cases are
  * about **locations**: the documented defaults, which variable overrides which
  * answer, and — the half that is easy to get wrong and expensive to discover
  * late — the answers that are deliberately *absent*. `schema` and `excel` are
@@ -36,6 +36,7 @@ describe("resolvePaths", () => {
 			docs: undefined,
 			skills: join(BASE, "src", "agents", "skills"),
 			reports: join(BASE, "reports"),
+			plots: join(BASE, "plots"),
 		});
 	});
 
@@ -109,6 +110,7 @@ describe("resolvePaths", () => {
 			docs: undefined,
 			skills: join(BASE, "src", "agents", "skills"),
 			reports: join(BASE, "reports"),
+			plots: join(BASE, "plots"),
 		});
 	});
 
@@ -151,11 +153,12 @@ describe("resolvePaths", () => {
 			const paths = resolvePaths({}, join(dir, "app"));
 			expect(existsSync(paths.root)).toBe(false);
 			expect(existsSync(dirname(paths.dataFile))).toBe(false);
-			// Same discipline for the derived reports answer: the tool creates the
-			// directory on demand at write time — a resolver that pre-created
-			// `reports/` would pass every literal above while breaking the
-			// "touches nothing" charter this case exists to hold.
+			// Same discipline for the derived reports and plots answers: the tool
+			// creates the directory on demand at write time — a resolver that
+			// pre-created either would pass every literal above while breaking
+			// the "touches nothing" charter this case exists to hold.
 			expect(existsSync(paths.reports)).toBe(false);
+			expect(existsSync(paths.plots)).toBe(false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

@@ -3,8 +3,8 @@
  * S6 write surface in one factory.
  *
  * **A different responsibility, a separate factory** — the context-tools
- * precedent: not an eighth tool inside `kpi-tools.ts`, and the KPI registry
- * (`KPI_TOOL_NAMES`, `makeKpiTools`, the seven-tool pins) stays byte-untouched.
+ * precedent: not a member of `kpi-tools.ts`' registry, and the KPI registry
+ * (`KPI_TOOL_NAMES`, `makeKpiTools`, the legacy-tool pins) stays byte-untouched.
  * The record borrows the surface's machinery: the `KpiTool` shape, the shared
  * `parseToolInput`, and the `errors.ts` relay (`mapToolError` verbatim) — NO
  * new error row: a conf-shaped error is a conf-shaped row already, and a
@@ -23,9 +23,18 @@
  * extension until the name is free (timestamped names make collisions
  * reachable only under deliberate repetition; the injected `now` seam is what
  * makes them reachable deterministically in a test). `mkdir -p` on demand
- * (the directory is created at write time, never resolved pre-created); the
- * `content` is written VERBATIM — byte for byte, no rewrite, no trailing
- * addition.
+ * (the directory is created at write time, never resolved pre-created).
+ *
+ * **The plot section is the tool's OWN trailing addition, present only when
+ * `plots` is non-empty.** The `content` is written byte-for-byte — and that is
+ * the whole verbatim contract: when the input carries plot ids, the tool
+ * appends `## Gráficos` + one `![Gráfico](plot:<id>)` line per id, in the
+ * order given, composed entirely tool-side — the LLM never writes a link
+ * token or a file path. The ids are 16-hex (schema-enforced, so a path cannot
+ * escape the plots root) and are validated to exist as `plotsDir/<id>.svg`
+ * BEFORE anything is written: any missing id is a mapped error listing all of
+ * them, and no report file is composed. Absent or empty `plots` writes the
+ * content byte-for-byte exactly as always — no section, no trailing newline.
  *
  * **The tool prints nothing.** Its return value IS the absolute path; the
  * orchestrator relays it as its answer. No `console.*` anywhere in this
@@ -37,7 +46,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { type KpiTool, parseToolInput } from "./kpi-tools";
-import { mapToolError } from "./errors";
+import { plotFileName } from "./plot-tools";
+import { mapToolError, ToolSurfaceError } from "./errors";
 
 /** The report classes the skills tree procedures — the redactor's three SKILL.md bodies. */
 export const REPORT_CLASSES = ["ejecutivo", "anomalias", "bajo-demanda"] as const;
@@ -46,6 +56,16 @@ export const REPORT_CLASSES = ["ejecutivo", "anomalias", "bajo-demanda"] as cons
 const SLUG_MAX = 64;
 /** The title a slug cannot be built from (all non-ASCII, all separators) falls back to. */
 const SLUG_FALLBACK = "reporte";
+
+/**
+ * The plot ids a report may embed: 16-hex (a path segment the regex owns, so
+ * `plot:<id>` is also the greppable embedding contract), bounded at 4 per
+ * report, and unique — a repeated id would render the same link twice.
+ */
+const PlotIdSchema = z
+	.array(z.string().regex(/^[a-f0-9]{16}$/))
+	.max(4)
+	.refine((ids) => new Set(ids).size === ids.length, { message: "plots must not repeat ids" });
 
 /**
  * The tool's model-visible input: `.strict()` like every sibling, so an extra
@@ -59,13 +79,32 @@ export const ReportInputSchema = z
 		content: z.string().min(1).refine((input) => input.trim().length > 0, {
 			message: "content must not be whitespace-only",
 		}),
+		// The plot ids to embed — absent/empty keeps the verbatim-only write.
+		plots: PlotIdSchema.optional(),
 	})
 	.strict();
 export type ReportInput = z.infer<typeof ReportInputSchema>;
 
 export interface MakeReportToolsOptions {
+	/**
+	 * The resolved plots directory the `plots` ids are validated against
+	 * (REQUIRED beside `reportsDir` — both dirs are always resolvable at
+	 * composition time). An input without `plots` never touches it.
+	 */
+	plotsDir: string;
 	/** The clock, injected for determinism; the default is the real instant. */
 	now?: () => Date;
+}
+
+/**
+ * The missing-plot row, authored here (the tool's own knowledge): every
+ * missing id named, the remedy one read away.
+ */
+function missingPlotsError(missing: string[]): ToolSurfaceError {
+	return new ToolSurfaceError(
+		`No plot file exists for id(s): ${missing.join(", ")}. Plot ids come from create_plot's responses; ` +
+			"re-render the missing plots and pass only ids whose files exist.",
+	);
 }
 
 /**
@@ -75,18 +114,41 @@ export interface MakeReportToolsOptions {
  */
 export function makeReportTools(
 	reportsDir: string,
-	opts: MakeReportToolsOptions = {},
+	opts: MakeReportToolsOptions,
 ): { writeReport: KpiTool<string> } {
+	// Construction-time bug-catchers, per the card: both required dependencies
+	// are TS-declared only, so a runtime-absent value is a composition bug —
+	// caught HERE naming the missing key, not as a raw TypeError on first invoke.
+	if (!reportsDir) {
+		throw new Error("makeReportTools requires a reportsDir: write_report has nowhere to write reports");
+	}
+	if (!opts?.plotsDir) {
+		throw new Error("makeReportTools requires a plotsDir: write_report validates the plot ids against it");
+	}
 	return {
 		writeReport: {
 			name: "write_report",
 			description:
 				"Escribe un reporte en Markdown como archivo .md dentro del directorio de reportes y devuelve su " +
-				"ruta absoluta. Úsalo UNA vez, con el markdown COMPLETO del reporte.",
+				"ruta absoluta. Úsalo UNA vez, con el markdown COMPLETO del reporte. Los ids de gráficos " +
+				"(de create_plot) van SOLO en el campo `plots`; la sección de gráficos la compone la herramienta.",
 			schema: ReportInputSchema,
 			invoke: async (raw) => {
 				const input = parseToolInput(ReportInputSchema, raw);
 				const resolvedDir = resolve(reportsDir);
+
+				// Plot validation before ANY write: an id that resolves to no
+				// `plotsDir/<id>.svg` is a tool-authored row listing every missing
+				// id — the report file is never composed. (The 16-hex schema keeps
+				// the resolved path inside the plots root by construction.)
+				const plotIds = input.plots ?? [];
+				// Same composition the plot tool wrote by (`plotFileName`), so the two
+				// surfaces cannot desync on the filename contract.
+				const missing = plotIds.filter((id) => !existsSync(resolve(opts.plotsDir, plotFileName(id))));
+				if (missing.length > 0) {
+					throw missingPlotsError(missing);
+				}
+
 				// The whole name is tool-composed: no input reaches the path as a segment.
 				const name = `${input.reportClass}-${slugify(input.title)}-${stampOf(opts.now?.() ?? new Date())}.md`;
 				const target = allocateUnique(resolve(resolvedDir, name));
@@ -99,8 +161,14 @@ export function makeReportTools(
 				try {
 					// On demand, exactly here: the resolver "touches nothing".
 					mkdirSync(resolvedDir, { recursive: true });
-					// Verbatim content: the file IS the markdown the model composed.
-					writeFileSync(target, input.content, "utf-8");
+					// Verbatim content; the plot section (only when `plots` is
+					// non-empty) is the tool's own trailing addition — every link
+					// composed here, one per id, in the order given.
+					const section =
+						plotIds.length > 0
+							? `\n## Gráficos\n${plotIds.map((id) => `![Gráfico](plot:${id})`).join("\n")}\n`
+							: "";
+					writeFileSync(target, `${input.content}${section}`, "utf-8");
 				} catch (error) {
 					// Repairable disk failures (a file occupying the dir path, a
 					// read-only fs) are environment text: relayed VERBATIM, no new row.

@@ -68,7 +68,7 @@ afterEach(() => {
 describe("the redactor spec", () => {
 	test("carries the pinned fields: name, ES description, ONE tool, the /reporting/ group, NO permissions", () => {
 		const model = new ScriptedChatModel({ role: "reportWriter", respond: (): ScriptedTurn => "r" });
-		const spec = buildRedactorSpec({ model, reportsDir: tmpdir() });
+		const spec = buildRedactorSpec({ model, reportsDir: tmpdir(), plotsDir: tmpdir() });
 
 		expect(spec.name).toBe("redactor");
 		// The task tool's auto-enumeration shows the orchestrator this Spanish
@@ -95,15 +95,15 @@ describe("the redactor spec", () => {
 		// fail SILENTLY and run the redactor on the ORCHESTRATOR's model. The
 		// `toBe` on the instance is the guard that cannot be satisfied that way.
 		const model = new ScriptedChatModel({ role: "reportWriter", respond: (): ScriptedTurn => "r" });
-		const spec = buildRedactorSpec({ model, reportsDir: tmpdir() });
+		const spec = buildRedactorSpec({ model, reportsDir: tmpdir(), plotsDir: tmpdir() });
 		expect(spec.model).toBe(model);
 	});
 
 	test("the redactor's ONE adapted tool converts with the strict shape and no Gemini-rejected keyword", () => {
 		const model = new ScriptedChatModel({ role: "reportWriter", respond: (): ScriptedTurn => "r" });
-		const spec = buildRedactorSpec({ model, reportsDir: tmpdir() });
-		// The spec was built from makeReportTools(reportsDir): the tool holds a
-		// real zod schema through the adapter's z.toJSONSchema conversion.
+		const spec = buildRedactorSpec({ model, reportsDir: tmpdir(), plotsDir: tmpdir() });
+		// The spec was built from makeReportTools(reportsDir, { plotsDir }): the
+		// tool holds a real zod schema through the adapter's z.toJSONSchema conversion.
 		const tool = (spec.tools ?? [])[0] as unknown as { schema?: unknown };
 		const converted = tool.schema as { additionalProperties?: boolean };
 		expect(converted.additionalProperties).toBe(false);
@@ -111,6 +111,12 @@ describe("the redactor spec", () => {
 		for (const keyword of ["$schema", "exclusiveMinimum", "exclusiveMaximum", "unevaluatedProperties"]) {
 			expect(text.includes(keyword)).toBe(false);
 		}
+		// The plots field crosses the conversion too: the 16-hex pattern and the
+		// 4-id cap survive as plain JSON Schema keywords; the uniqueness refine
+		// is parse-side only and simply does not appear.
+		expect(text).toContain('"plots"');
+		expect(text).toContain("^[a-f0-9]{16}$");
+		expect(text).toContain('"maxItems":4');
 	});
 
 	test("the spec is built with the runtime's OWN tool factory over the injected dir", () => {
@@ -118,7 +124,7 @@ describe("the redactor spec", () => {
 		// one-write_surface pin (`tools: [write_report]`) and the directory are
 		// reconciled inside the builder. Witness the tool name again.
 		const model = new ScriptedChatModel({ role: "reportWriter", respond: (): ScriptedTurn => "r" });
-		const spec = buildRedactorSpec({ model, reportsDir: tmpdir() });
+		const spec = buildRedactorSpec({ model, reportsDir: tmpdir(), plotsDir: tmpdir() });
 		const names = (spec.tools ?? []).map((tool: { name?: string }) => String(tool.name));
 		expect(names).toEqual(["write_report"]);
 	});

@@ -2,7 +2,7 @@
  * The redactor: the runtime's first WRITER, born outside the domain registry
  * (`domain-subagents.ts` is one SubAgent per domain and stays exactly that;
  * the redactor is not a domain, so it carries no `DOMAIN_TOOL_NAMES`
- * membership and the seven-tool registry never hears of it).
+ * membership and the eight-tool registry never hears of it).
  *
  * **The spec is one composition bag** — name, Spanish description, the BOUND
  * report-writer prompt, the single adapted tool, the skills group, and the
@@ -33,12 +33,14 @@ import { reportWriterPrompt } from "./prompts-binding";
 /** The deepagents-relative skill group the report procedures live under — runtime-owned, like `/analysis/`. */
 export const REDATOR_SKILL_SOURCES = ["/reporting/"] as const;
 
-/** What `buildRedactorSpec` needs: the conf role's model, and the one directory its tool writes into. */
+/** What `buildRedactorSpec` needs: the conf role's model, and the two directories its tool touches. */
 export interface RedactorSpecDeps {
 	/** The conf's `llm.reportWriter` model, built by the caller. */
 	model: SubAgent["model"];
 	/** The resolved reports directory the tool delivers into (resolver default, conf override already applied). */
 	reportsDir: string;
+	/** The resolved plots directory the tool validates `plots` ids against (beside reportsDir, same authority). */
+	plotsDir: string;
 }
 
 /**
@@ -51,8 +53,8 @@ export interface RedactorSpecDeps {
  * an absent or default-ish model to its own default, so the identity pin
  * (`spec.model toBe the injected instance`) is the anti-coalescing guard.
  */
-export function buildRedactorSpec({ model, reportsDir }: RedactorSpecDeps): SubAgent {
-	const writeReport: KpiTool<string> = makeReportTools(reportsDir).writeReport;
+export function buildRedactorSpec({ model, reportsDir, plotsDir }: RedactorSpecDeps): SubAgent {
+	const writeReport: KpiTool<string> = makeReportTools(reportsDir, { plotsDir }).writeReport;
 	return {
 		name: "redactor",
 		description:

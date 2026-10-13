@@ -16,6 +16,9 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AIMessage, type BaseMessage, HumanMessage } from "@langchain/core/messages";
 import { MemoryStructuredStore } from "data-integration";
 import type { ConfigLoader, KPIDefinition } from "config";
@@ -53,6 +56,9 @@ function oneTaskThenAggregate(
 
 /** The subagent's one-pass answer: no tool calls, the composed reply. */
 const subagentAnswers = (reply: string) => (): ScriptedTurn => reply;
+
+/** A throwaway plots dir for the direct spec-level construction; rmSync-free — one temp file per test run of this suite is the accepted cost. */
+const plotDir = (): string => mkdtempSync(join(tmpdir(), "plots-spec-"));
 
 describe("ask — the delegated end-to-end (offline)", () => {
 	/** AC 1: one task call to the right subagent; ask() resolves to the scripted final answer. */
@@ -152,12 +158,13 @@ describe("the domain subagent specs", () => {
 			role: "subagents",
 			respond: (): ScriptedTurn => "S",
 		});
-		const specs = await buildDomainSubagentSpecs(loader, dataLayer, subagents);
+		const specs = await buildDomainSubagentSpecs(loader, dataLayer, subagents, {}, plotDir(), undefined);
+
 		return { loader, subagents, specs };
 	}
 
-	/** AC 1 (spec half, as amended rag-s4): the six KPI tools plus the search tool, in the registry's own order. */
-	test("each subagent spec receives the six S2 KPI tools plus search_company_context, in the pinned order", async () => {
+	/** AC 1 (spec half, as amended): the six KPI tools plus the two capability tools, in the registry's own order. */
+	test("each subagent spec receives the six S2 KPI tools, search_company_context and create_plot, in the pinned order", async () => {
 		const { specs } = await specHarness();
 
 		expect(specs.map((subAgent) => subAgent.name)).toEqual([
@@ -168,11 +175,15 @@ describe("the domain subagent specs", () => {
 		for (const spec of specs) {
 			const names = (spec.tools ?? []).map((t: { name?: string }) => String(t.name));
 			expect(names).toEqual([...DOMAIN_TOOL_NAMES]);
+			// The literal pin, since the toEqual above is a tautology for any name
+			// the imported array itself forgot: the plot tool must reach every
+			// subagent BY NAME (the search_company_context precedent beside it).
+			expect(names).toContain("create_plot");
 		}
 	});
 
-	/** rag-s4's amendment, pinned by name: the seventh tool is present in the registry and per subagent. */
-	test("the seventh tool, search_company_context, rides DOMAIN_TOOL_NAMES and reaches every subagent", async () => {
+	/** rag-s4's amendment, pinned by name: the search tool is present in the registry and per subagent. */
+	test("search_company_context, rides DOMAIN_TOOL_NAMES and reaches every subagent", async () => {
 		const { specs } = await specHarness();
 
 		expect(DOMAIN_TOOL_NAMES).toContain("search_company_context");
@@ -222,7 +233,7 @@ describe("the domain subagent specs", () => {
 		}
 	});
 
-	/** The seven stay exactly seven whatever the seam flag: the native-SQL tool is a registration-only reserve. */
+	/** The native-SQL seam under either flag; the registry names stay the same shape. */
 	test("the domain subagents never carry the native-SQL tool, under either seam flag", async () => {
 		const { loader } = await specHarness();
 		const dataLayer = new (await import("data-integration")).DataIntegration({
@@ -230,8 +241,8 @@ describe("the domain subagent specs", () => {
 		});
 		const subagents = new ScriptedChatModel({ role: "subagents", respond: (): ScriptedTurn => "S" });
 
-		const without = await buildDomainSubagentSpecs(loader, dataLayer, subagents);
-		const withSeam = await buildDomainSubagentSpecs(loader, dataLayer, subagents, { allowNativeSql: true });
+		const without = await buildDomainSubagentSpecs(loader, dataLayer, subagents, {}, plotDir(), undefined);
+		const withSeam = await buildDomainSubagentSpecs(loader, dataLayer, subagents, { allowNativeSql: true }, plotDir(), undefined);
 
 		for (const specs of [without, withSeam]) {
 			for (const spec of specs) {
@@ -267,7 +278,7 @@ describe("the domain subagent specs", () => {
 		// ...and the strict arm shapes (a silent key-drop was S2's own failure mode).
 		expect(operate.includes('"additionalProperties":false')).toBe(true);
 
-		// ...the whole seven, one pass over the keywords.
+		// ...the whole registry, one pass over the keywords.
 		for (const tool of tools) {
 			const text = JSON.stringify(convertedSchema(tool));
 			for (const keyword of REJECTED) {

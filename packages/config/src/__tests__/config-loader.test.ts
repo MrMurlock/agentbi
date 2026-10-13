@@ -1083,6 +1083,33 @@ describe("conf.yaml", () => {
 		expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': reports\.path/);
 	});
 
+	it("PLO1: an optional plots section parses and comes back — and absence stays valid", () => {
+		// Absence first: the default for every conf in this suite, so a conf
+		// without the plots key still reads back valid — the resolver's derived
+		// default (`<base>/plots`) is the app's own composition.
+		expect(new ConfigLoader(stageConfRoot()).getConf()).toEqual(
+			expect.objectContaining({ domains: { count: 6 }, llm: VALID_LLM }),
+		);
+
+		// Present: read verbatim, carried by name — the location the operator
+		// wrote, not one a reader normalized or resolved against the process.
+		const root = stageConfRoot();
+		writeConf(
+			root,
+			`domains:\n  count: 6\n${VALID_LLM_YAML}plots:\n  path: /srv/agentbi/graficos\n`,
+		);
+		expect(new ConfigLoader(root).getConf()?.plots).toEqual({ path: "/srv/agentbi/graficos" });
+	});
+
+	it("PLO2: a non-string plots path is rejected, naming the dotted field", () => {
+		const root = stageConfRoot();
+		writeConf(root, `domains:\n  count: 6\n${VALID_LLM_YAML}plots:\n  path: 42\n`);
+
+		// A location must be a location: a number is a typo, so it rejects
+		// naming `plots.path` at read time like every other malformed section.
+		expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': plots\.path/);
+	});
+
 	it("R1: readConf is the same reader getConf() delegates to — accept, absent and malformed", () => {
 		// Accept: the exported function reads the SAME file with the SAME result,
 		// because it is one function — `getConf()` delegates to it. Assertion is on

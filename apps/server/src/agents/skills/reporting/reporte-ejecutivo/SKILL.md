@@ -73,6 +73,7 @@ El agente debe poder recuperar objetivos y prioridades del negocio para enmarcar
 - Si falta evidencia para una conclusión, no incluirla.
 - Si hay dominios sin datos, declararlo.
 - Tablas y gráficos se usan cuando aportan, no por defecto.
+- Los ids de gráficos entregados (de `create_plot`) van SOLO en el campo `plots` de `write_report`: nunca dentro de `content` como enlaces ni rutas `<id>.svg` — la herramienta compone la sección de gráficos a partir de los ids.
 
 ## 8. Contrato de salida
 

@@ -258,6 +258,8 @@ export interface AgentRtHarness {
 	reportWriter: ScriptedChatModel;
 	/** The DEFAULTED temp reports dir the redactor's `write_report` tool writes into. */
 	reportsDir: string;
+	/** The DEFAULTED temp plots dir, beside reportsDir (consumed by the plot tool slice). */
+	plotsDir: string;
 }
 
 /**
@@ -304,12 +306,17 @@ export async function agentRtHarness(handlers: AgentRtHarnessOptions): Promise<A
 		respond: handlers.reportWriter ?? ((): ScriptedTurn => "reporte listo"),
 	});
 	const reportsDir = tempDir("rt-reports-");
+	// The harness mirrors the runtime's required paths; plotsDir gains a
+	// defaulted temp dir beside reportsDir (the wired create_plot tool
+	// consumes it).
+	const plotsDir = tempDir("rt-plots-");
 	const runtime = await createAgentRuntime({
 		configLoader: loader,
 		dataLayer,
 		models: { orchestrator, subagents, reportWriter },
 		reportsDir,
+		plotsDir,
 		skills: handlers.skills,
 	});
-	return { root, loader, runtime, orchestrator, subagents, reportWriter, reportsDir };
+	return { root, loader, runtime, orchestrator, subagents, reportWriter, reportsDir, plotsDir };
 }

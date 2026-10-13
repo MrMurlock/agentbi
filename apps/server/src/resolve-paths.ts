@@ -1,7 +1,7 @@
 /**
  * Where everything this app reads and writes lives.
  *
- * One function, seven answers. Before this module the app had *three* answers to
+ * One function, eight answers. Before this module the app had *three* answers to
  * "where is it": `config-path.ts` for the metric-layer root, a relative
  * `./data_example/…` literal inside the composition for the import inputs, and
  * `data-integration`'s own `DUCKDB_PATH`-or-`./data/bi.db` schema default for
@@ -67,6 +67,15 @@ export interface ResolvedPaths {
 	 * conf, and touches nothing.
 	 */
 	reports: string;
+	/**
+	 * The derived plots directory the `create_plot` tool writes SVG
+	 * renders into (`<base>/plots`). Derived like `reports`, NOT
+	 * env-overridable: the location is configuration, and the operator's
+	 * override — an OPT-IN conf `plots:` section — is composed in `main.ts`
+	 * beside the resolver answer (see `src/plots-dir.ts`), never here: this
+	 * file reads env, not operator conf, and touches nothing.
+	 */
+	plots: string;
 }
 
 /**
@@ -88,7 +97,7 @@ function configured(env: NodeJS.ProcessEnv, key: string): string | undefined {
 }
 
 /**
- * Resolve the seven paths, from `env` over `base`.
+ * Resolve the eight paths, from `env` over `base`.
  *
  * A configured path is taken **verbatim** — not normalized, not `resolve`d against
  * anything. The card's whole policy for a root that does not exist is "no guard:
@@ -115,5 +124,6 @@ export function resolvePaths(
 		// operator's reports override is conf data composed in `main.ts`.
 		skills: join(base, "src", "agents", "skills"),
 		reports: join(base, "reports"),
+		plots: join(base, "plots"),
 	};
 }

@@ -11,12 +11,13 @@
  * the guard a composition regression must trip.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { z } from "zod";
 import { makeReportTools, ReportInputSchema } from "../report-tools";
+import { plotFileName } from "../plot-tools";
 import { ToolInputParsingError, ToolSurfaceError } from "../errors";
 
 /** The injected clock: one fixed UTC instant, so the composed name is a literal. */
@@ -40,13 +41,30 @@ function freshDir(): string {
 	return join(parent, "reports");
 }
 
+/** A fresh temp reports+plots pair; each subdir does NOT exist yet. */
+function freshRoot(): { reportsDir: string; plotsDir: string } {
+	const parent = mkdtempSync(join(tmpdir(), "report-tools-plot-"));
+	dir = parent;
+	return { reportsDir: join(parent, "reports"), plotsDir: join(parent, "plots") };
+}
+
+/** Seed one plot file the way `create_plot` would have left it (`<id>.svg`, the SHARED composition — never a hand-rolled second). */
+function writePlot(plotsDir: string, id: string): void {
+	mkdirSync(plotsDir, { recursive: true });
+	writeFileSync(join(plotsDir, plotFileName(id)), `<svg data-id="${id}"/>`, "utf-8");
+}
+
 /** The error one write left behind, or null when it resolved. */
+type WriteOutcome = { path: string } | { error: Error };
+
 async function outcome(
 	reportsDir: string,
-	payload: { title: string; reportClass: "ejecutivo" | "anomalias" | "bajo-demanda"; content: string },
-	now: () => Date = fixedNow,
-): Promise<{ path: string } | { error: Error }> {
-	const tools = makeReportTools(reportsDir, { now });
+	payload: { title: string; reportClass: "ejecutivo" | "anomalias" | "bajo-demanda"; content: string; plots?: string[] },
+	opts: { now?: () => Date; plotsDir?: string } = {},
+): Promise<WriteOutcome> {
+	// The factory's `plotsDir` is REQUIRED; suites that pass no plots reuse the
+	// reports dir itself — absent plots never consult it, so nothing is read.
+	const tools = makeReportTools(reportsDir, { now: opts.now ?? fixedNow, plotsDir: opts.plotsDir ?? reportsDir });
 	try {
 		return { path: await tools.writeReport.invoke(payload) };
 	} catch (error) {
@@ -78,6 +96,12 @@ describe("write_report — the input schema (.strict())", () => {
 		expect(text).toContain('"reportClass"');
 		expect(text).toContain("ejecutivo");
 		expect(text).toContain("bajo-demanda");
+		// The Plots field crosses the conversion as plain keywords: the 16-hex
+		// pattern and the ≤4 cap survive; the uniqueness refine is parse-side
+		// only and does not appear.
+		expect(text).toContain('"plots"');
+		expect(text).toContain("^[a-f0-9]{16}$");
+		expect(text).toContain('"maxItems":4');
 		// No Gemini-rejected keyword survives the conversion either (S2/S4 precedent).
 		for (const keyword of ["$schema", "exclusiveMinimum", "exclusiveMaximum", "unevaluatedProperties"]) {
 			expect(text.includes(keyword)).toBe(false);
@@ -106,6 +130,17 @@ describe("write_report — the input schema (.strict())", () => {
 		expect(empty.message).toContain("content");
 		const nothing = errorOf(await outcome(reportsDir, { ...VALID, title: "" }));
 		expect(nothing.message).toContain("title");
+	});
+});
+
+describe("write_report — the construction guards", () => {
+	/** The bag the type system would reject — the runtime hole the guard closes. */
+	const bare = (opts: unknown): Parameters<typeof makeReportTools>[1] => opts as never;
+
+	test("a call missing a required dir throws naming it, AT CONSTRUCTION — not a raw TypeError on first invoke", () => {
+		expect(() => makeReportTools("", { plotsDir: "/tmp/x" })).toThrow(/reportsDir/);
+		expect(() => makeReportTools("/tmp/x", bare(undefined))).toThrow(/plotsDir/);
+		expect(() => makeReportTools("/tmp/x", bare({}))).toThrow(/plotsDir/);
 	});
 });
 
@@ -209,6 +244,137 @@ describe("write_report — the write policy", () => {
 		// No paraphrase, no new error row: the relay names what the fs said.
 		expect(error).toBeInstanceOf(ToolSurfaceError);
 		expect(error.message).toMatch(/ENOTDIR|not a directory|EEXIST/i);
+	});
+});
+
+describe("write_report — the plot embedding (the tool's OWN Gráficos section)", () => {
+	/** Two 16-hex ids seeded into the plots dir, keyed so the GIVEN order is not the sorted one. */
+	const IDS = ["bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa"];
+	const CONTENT = "# Reporte — Octubre\n- hallazgo uno\n- hallazgo dos\n";
+
+	test("all ids present → content byte-for-byte + the section appended, one link per id IN THE GIVEN ORDER", async () => {
+		const { reportsDir, plotsDir } = freshRoot();
+		for (const id of IDS) writePlot(plotsDir, id);
+
+		const path = pathOf(
+			await outcome(
+				reportsDir,
+				{ title: "t", reportClass: "ejecutivo", content: CONTENT, plots: IDS },
+				{ plotsDir },
+			),
+		);
+		// The whole file: verbatim content, then the tool-composed section —
+		// every link is `![Gráfico](plot:<id>)`, in the order the input gave
+		// (the reverse-sorted IDS prove order is never normalized).
+		expect(readFileSync(path, "utf-8")).toBe(
+			CONTENT + "\n## Gráficos\n![Gráfico](plot:bbbbbbbbbbbbbbbb)\n![Gráfico](plot:aaaaaaaaaaaaaaaa)\n",
+		);
+	});
+
+	test("ONE unknown id → the error names it, and NO report file is composed (not even the dir)", async () => {
+		const { reportsDir, plotsDir } = freshRoot();
+		writePlot(plotsDir, IDS[0] as string);
+
+		const error = errorOf(
+			await outcome(
+				reportsDir,
+				{ title: "t", reportClass: "ejecutivo", content: CONTENT, plots: [IDS[0] as string, "dead000000000000"] },
+				{ plotsDir },
+			),
+		);
+		expect(error).toBeInstanceOf(ToolSurfaceError);
+		expect(error.message).toContain("dead000000000000");
+		// The validation runs BEFORE any write: the reports dir was never
+		// created — mkdir -p owns the same guarantee.
+		expect(existsSync(reportsDir)).toBe(false);
+	});
+
+	test("a MIXED list fails naming only the missing ids; SEVERAL missing → ALL of them listed", async () => {
+		const { reportsDir, plotsDir } = freshRoot();
+		// The middle id exists: the row must name the missing ones and only them.
+		writePlot(plotsDir, "2222222222222222");
+
+		const one = errorOf(
+			await outcome(
+				reportsDir,
+				{ title: "t", reportClass: "ejecutivo", content: "x", plots: ["1111111111111111", "2222222222222222", "3333333333333333"] },
+				{ plotsDir },
+			),
+		);
+		expect(one.message).toContain("1111111111111111");
+		expect(one.message).toContain("3333333333333333");
+		expect(one.message).not.toContain("2222222222222222");
+
+		const two = errorOf(
+			await outcome(
+				reportsDir,
+				{ title: "t", reportClass: "ejecutivo", content: "x", plots: ["4444444444444444", "5555555555555555"] },
+				{ plotsDir },
+			),
+		);
+		expect(two.message).toContain("4444444444444444");
+		expect(two.message).toContain("5555555555555555");
+	});
+
+	test("the schema rejects plots outside the 16-hex contract — case, length, non-hex", async () => {
+		const { reportsDir, plotsDir } = freshRoot();
+		for (const badIds of [["ABCDEF0123456789"], ["aaaaaaaaaaaaaaaaa"], ["z0000000000" + "a".repeat(6)]]) {
+			expect(
+				errorOf(await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "x", plots: badIds }, { plotsDir })),
+			).toBeInstanceOf(ToolInputParsingError);
+		}
+		// And the field is in the parse error, like the schema's other rows.
+		const named = errorOf(await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "x", plots: ["short"] }, { plotsDir }));
+		expect(named.message).toContain("plots");
+	});
+
+	test("more than 4 ids → rejected; duplicate ids → rejected (the same link would render twice)", async () => {
+		const { reportsDir, plotsDir } = freshRoot();
+		const five = ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc", "dddddddddddddddd", "eeeeeeeeeeeeeeee"];
+
+		expect(errorOf(await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "x", plots: five }, { plotsDir }))).toBeInstanceOf(
+			ToolInputParsingError,
+		);
+		const dup = errorOf(
+			await outcome(
+				reportsDir,
+				{ title: "t", reportClass: "ejecutivo", content: "x", plots: [five[0] as string, five[0] as string] },
+				{ plotsDir },
+			),
+		);
+		expect(dup).toBeInstanceOf(ToolInputParsingError);
+		expect(dup.message).toContain("repeat");
+	});
+
+	test("absent OR empty plots → the file is byte-for-byte EXACTLY the content (no section, no trailing newline)", async () => {
+		const { reportsDir, plotsDir } = freshRoot();
+		// Seed a plot that nothing references: the validation must not even look.
+		writePlot(plotsDir, IDS[0] as string);
+		const noNewline = "texto final sin salto";
+
+		const absent = pathOf(await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: noNewline }, { plotsDir }));
+		expect(readFileSync(absent, "utf-8")).toBe(noNewline);
+
+		const empty = pathOf(
+			await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: noNewline, plots: [] }, { plotsDir }),
+		);
+		expect(readFileSync(empty, "utf-8")).toBe(noNewline);
+	});
+
+	test("the never-overwrite policy is unchanged WITH plots — same instant, `-2`, both sections intact", async () => {
+		const { reportsDir, plotsDir } = freshRoot();
+		for (const id of IDS) writePlot(plotsDir, id);
+
+		const first = pathOf(
+			await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "uno", plots: [IDS[0] as string] }, { plotsDir }),
+		);
+		const second = pathOf(
+			await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "dos", plots: [IDS[1] as string] }, { plotsDir }),
+		);
+
+		expect(second).toBe(first.replace(/\.md$/, "-2.md"));
+		expect(readFileSync(first, "utf-8").endsWith("\n![Gráfico](plot:bbbbbbbbbbbbbbbb)\n")).toBe(true);
+		expect(readFileSync(second, "utf-8").endsWith("\n![Gráfico](plot:aaaaaaaaaaaaaaaa)\n")).toBe(true);
 	});
 });
 
