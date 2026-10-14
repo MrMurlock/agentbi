@@ -286,6 +286,33 @@ function shareIn(log: string, stage: "stage A" | "stage B"): number {
 	return Number(new RegExp(`${stage}: .*\\(this stage: (\\d+) charged\\)`).exec(log)?.[1]);
 }
 
+/**
+ * The channel probe: since the API card every boot narration line is STDERR,
+ * and both channels must be spied together to prove it. Returns the recorded
+ * lines and the restore (call it in a `finally` — other cases' output would
+ * otherwise land in this suite's captures).
+ */
+function spyConsole(): { stdoutLines: string[]; stderrLines: string[]; restore(): void } {
+	const stdoutLines: string[] = [];
+	const stderrLines: string[] = [];
+	const originalLog = console.log;
+	const originalError = console.error;
+	console.log = (message: unknown) => {
+		stdoutLines.push(String(message));
+	};
+	console.error = (message: unknown) => {
+		stderrLines.push(String(message));
+	};
+	return {
+		stdoutLines,
+		stderrLines,
+		restore: (): void => {
+			console.log = originalLog;
+			console.error = originalError;
+		},
+	};
+}
+
 /** Read every file in a directory as name → content, for the byte-identity assertions. */
 function fileBytes(dir: string): Map<string, string> {
 	const bytes = new Map<string, string>();
@@ -750,14 +777,17 @@ describe("boot — the instance", () => {
 	 * The boot log's first line names the absolute resolved root. One line,
 	 * observability — the guard may fail before the directory exists, but the
 	 * log line never moves: it is printed before the guard, not before the mkdir.
+	 * The line's CHANNEL moved with the API card (scenario 8): every boot
+	 * narration line is STDERR — stdout must stay clean for streamed/one-shot
+	 * bodies in every entry mode — so this case now spies BOTH channels: the
+	 * root line is asserted on stderr and the narration is asserted ABSENT from
+	 * stdout. The pin covers the run's FULL narration, not just the first line:
+	 * the Stage A commit line, the Stage B summary, and the budget line all
+	 * ride stderr (the generating path of B12's cold start exercises them all).
 	 */
-	test("B12: the first line names the absolute resolved root", async () => {
+	test("B12: the first line names the absolute resolved root — to stderr", async () => {
 		const root = missingRoot();
-		const lines: string[] = [];
-		const original = console.log;
-		console.log = (message: unknown) => {
-			lines.push(String(message));
-		};
+		const spy = spyConsole();
 		try {
 			const { result } = await run({ root });
 			// The guard needs a conf to pass; with it, the ladder reaches mkdir and
@@ -765,12 +795,47 @@ describe("boot — the instance", () => {
 			expect(existsSync(root)).toBe(true);
 			expect(result?.root).toBe(root);
 		} finally {
-			console.log = original;
+			spy.restore();
 		}
-		expect(lines[0]).toContain("Metric layer root:");
-		expect(lines[0]).toContain(root);
+		const printed = spy.stderrLines.join("\n");
+		expect(printed).toContain("Metric layer root:");
+		expect(printed).toContain(root);
 		// Absolute, not the relative default: `resolve` is what makes it one.
 		expect(root.startsWith("/")).toBe(true);
+		// The rest of a generating run's narration — the Stage A commit line and
+		// the Stage B summary the boot echoes — is on stderr with it.
+		expect(printed).toContain("Domain catalogue committed:");
+		expect(printed).toContain("Generated across");
+		// Scenario 8: NO boot narration on stdout — unpopular lines like these
+		// must never interleave an answer or an SSE frame in a piped run.
+		expect(spy.stdoutLines.flatMap((line) => (line.includes("Metric layer root:") ? [line] : []))).toEqual([]);
+		expect(spy.stdoutLines.flatMap((line) => (line.includes("Layer backed up to") ? [line] : []))).toEqual([]);
+		expect(spy.stdoutLines.flatMap((line) => (line.includes("LLM calls:") ? [line] : []))).toEqual([]);
+		expect(spy.stdoutLines.flatMap((line) => (line.includes("Domain catalogue committed") ? [line] : []))).toEqual(
+			[],
+		);
+		expect(spy.stdoutLines.flatMap((line) => (line.includes("Generated across") ? [line] : []))).toEqual([]);
+	});
+
+	/**
+	 * The SERVE-side narration line, checked 1's `Serving N KPI(s)` — the one
+	 * the ordinary populated-layer boot writes, the line an operator sees most.
+	 * Channel-pinned with the rest (scenario 8): stderr for it, never stdout.
+	 */
+	test("B12b: the populated-serves line names the counts — to stderr", async () => {
+		const root = missingRoot();
+		const first = await run({ root }); // generate: after this, the layer holds 1 KPI across 6 domains
+		expect(first.result?.stageB).toBe("ran");
+		const spy = spyConsole();
+		try {
+			const second = await run({ root });
+			expect(second.result?.stageB).toBe("skipped-populated");
+		} finally {
+			spy.restore();
+		}
+		const printed = spy.stderrLines.join("\n");
+		expect(printed).toContain("Serving 1 KPI(s) across 6 domain(s); generation skipped.");
+		expect(spy.stdoutLines.flatMap((line) => (line.includes("Serving") ? [line] : []))).toEqual([]);
 	});
 
 	test("B11: the generation path hashes nothing", () => {

@@ -289,7 +289,7 @@ async function runStageA(
 		if (stageA.written.length === 0) {
 			throw new Error(`Stage A committed no domain catalogue: ${stageA.summary}`);
 		}
-		console.log(`Domain catalogue committed: ${stageA.written.join(", ")}`);
+		console.error(`Domain catalogue committed: ${stageA.written.join(", ")}`);
 		return { summary: stageA.summary, llmCalls: stageA.llmCalls };
 	} catch (error) {
 		writeGenerationFailureRecord(join(root, GENERATED_LOG), started, error);
@@ -332,7 +332,7 @@ async function runStageB(
 			llm: deps.createLlm(model),
 			budget,
 		});
-		console.log(stageB.summary);
+		console.error(stageB.summary);
 		for (const skip of stageB.skipped) {
 			console.warn(`  skipped ${skip.id ?? "(no id)"} [${skip.kind}]: ${skip.reason}`);
 		}
@@ -370,7 +370,7 @@ export async function boot(
 	// Step 1. The first line names the absolute resolved root. One line,
 	// observability — a mistyped `CONFIG_ROOT` gets a fresh layer, and this is
 	// how that is noticed.
-	console.log(`Metric layer root: ${root}`);
+	console.error(`Metric layer root: ${root}`);
 
 	// Step 2 — the guard, BEFORE the directory is created. `getConf()` reads the
 	// file by name and reports null for a missing one, so a fresh clone with no
@@ -419,7 +419,7 @@ export async function boot(
 				"the layer is not read first, and a new catalogue is generated on the cleared state.",
 		);
 		cascadeBackupPath = backUpAndClearBoth(root);
-		console.log(`Layer backed up to ${cascadeBackupPath} — restore by hand if this run does not finish.`);
+		console.error(`Layer backed up to ${cascadeBackupPath} — restore by hand if this run does not finish.`,);
 	}
 	const layer = cascade ? null : await readLayerOrTriage(deps.configLoader, root);
 	const coldStart = !cascade && layer !== null && layer.domains.length === 0;
@@ -464,7 +464,7 @@ export async function boot(
 	// generated cannot trip this — a cleared root holds no KPIs — so it is the
 	// unforced, non-cascade steady state and nothing else.
 	if (current.kpis.length > 0 && options.forceKpiGen !== true && !cascade) {
-		console.log(
+		console.error(
 			`Serving ${current.kpis.length} KPI(s) across ${current.domains.length} domain(s); generation skipped.`,
 		);
 		return { registry, config: current, root, stageA, stageB: "skipped-populated", backupPath: null, budget: null };
@@ -492,11 +492,11 @@ export async function boot(
 	// ordinary run archives `kpis/` alone, and never the catalogue.
 	const backupPath = cascade && cascadeBackupPath !== null ? cascadeBackupPath : backUpAndClearKpis(root);
 	if (!cascade) {
-		console.log(`Layer backed up to ${backupPath} — restore by hand if this run does not finish.`);
+		console.error(`Layer backed up to ${backupPath} — restore by hand if this run does not finish.`,);
 	}
 
 	const stageB = await runStageB(deps, root, generatorModel, budget, stageARun);
-	console.log(`LLM calls: ${budget.spent} charged, ${budget.attempts} attempted, of ${budget.max}.`);
+	console.error(`LLM calls: ${budget.spent} charged, ${budget.attempts} attempted, of ${budget.max}.`);
 
 	// **On failure: the boot fails.** Serving the memo would be worse than useless
 	// on a root that loaded — a catalogue with no KPIs, or whatever the removed

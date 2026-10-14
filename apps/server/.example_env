@@ -1,3 +1,11 @@
+### AGENTBI API (the `bun run start` default; `--cli` runs the REPL and pays neither key) ###
+# The single static bearer token every /api route demands:
+# `Authorization: Bearer <AGENTBI_API_TOKEN>`. Empty/unset = "not configured"
+# and the server-mode boot FAILS NAMING THE KEY (same posture as the LLM keys).
+AGENTBI_API_TOKEN=""
+# The API's port. Empty/unset → 3000.
+PORT=""
+
 ### LLM ###
 OLLAMA_API_KEY=""
 OPENAI_API_KEY=""

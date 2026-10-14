@@ -1,0 +1,118 @@
+/**
+ * The Hono app: routing, the bearer gate, and the deps face every route lifts
+ * from — the server module's ONE composition point.
+ *
+ * **The agent layer is imported at its transport-agnostic seams only:**
+ * `RunEvent` + `streamRun` (card 2, through this file's `RunEventSource`),
+ * `SessionStore` + `readThreadMessages` (card 3). No deepagents, no LangChain
+ * message types, no tool surface — the serialized events are plain data by the
+ * time a route touches them.
+ *
+ * **`RunEventSource` and the narrowing decision (card 4's reconciliation).**
+ * Card 2 made `streamRun` OPTIONAL at the type level (the REPL suite's fake
+ * runtime asks and never streams), while every runtime `createAgentRuntime`
+ * builds carries the face. The server consumes it *defensively*, not by
+ * narrowing `AgentRuntime` itself: `deps.runtime` keeps the optional shape, and
+ * `narrowRunSource` — called once at app construction — returns the required
+ * face or throws naming the gap. A runtime without `streamRun` can never reach
+ * a 404-or-streamed route disguised as a broken promise; it fails the app build,
+ * the same posture `makeReportTools` takes on a missing dir.
+ *
+ * **Auth policy lives at composition.** `deps.token` is the single bearer
+ * token; the middleware fork keeps none of it beyond `bearerAuth`'s standard
+ * comparison. `src/main.ts` reads `AGENTBI_API_TOKEN` and calls `apiTokenFrom`
+ * first (serve.ts), so a missing key fails the boot naming the key — the same
+ * fail-loud posture the agent roles take on a missing provider key.
+ */
+
+import { Hono } from "hono";
+import { bearerAuth } from "hono/bearer-auth";
+import type { RunEvent } from "../agents/run-events";
+import type { SessionStore } from "../persistence/session-store";
+import type { ThreadMessage } from "../persistence/thread-peek";
+import type { TitleModel } from "./sessions/titling";
+import { registerFileRoutes } from "./routes/files";
+import { registerRunRoutes } from "./routes/runs";
+import { registerSessionRoutes } from "./routes/sessions";
+
+/**
+ * The one face of card 2's runtime the server consumes. `streamRun` stays
+ * optional here — the type card 2 published — and `narrowRunSource` below is
+ * what makes the run route's use of it a construction-time fact.
+ */
+export interface RunEventSource {
+	streamRun?(prompt: string, threadId?: string): AsyncIterable<RunEvent>;
+}
+
+/** The REQUIRED stream face the run route holds after `narrowRunSource`. */
+export type RunStream = (prompt: string, threadId: string) => AsyncIterable<RunEvent>;
+
+/**
+ * Narrow the optional face into the required one, or fail naming the gap — the
+ * composition-time bug-catch that keeps a stream-less runtime from becoming a
+ * broken SSE route.
+ */
+export function narrowRunSource(runtime: RunEventSource): RunStream {
+	const streamRun = runtime.streamRun;
+	if (typeof streamRun !== "function") {
+		throw new Error(
+			"The runtime exposes no streamRun face, so the API's SSE run route cannot be built. " +
+				"Runtime objects from createAgentRuntime carry it (card 2); a REPL-only fake does not.",
+		);
+	}
+	return streamRun.bind(runtime);
+}
+
+/** Everything the server module needs, each piece at its card's public seam. */
+export interface ServerDeps {
+	/** Card 2's runtime, at the stream face only (REPL methods stay server-free). */
+	runtime: RunEventSource;
+	/** Card 3's Session row store. */
+	sessions: SessionStore;
+	/** Card 3's honest thread read-back, hand-lifted from persistence. */
+	readThreadMessages: (threadId: string) => Promise<ThreadMessage[]>;
+	/** The reports dir `write_report` delivers into — identical to the tool's own path. */
+	reportsDir: string;
+	/** The plots dir `create_plot` renders into — identical to the tool's own path. */
+	plotsDir: string;
+	/** The single bearer token. Read by `apiTokenFrom` at composition, never inlined here. */
+	token: string;
+	/** The titling model (conf `llm.subagents`), one instance reused per session. */
+	titleModel: TitleModel;
+	/**
+	 * The heartbeat gap in milliseconds. Deliberate test plumbing: the production
+	 * route takes the module default (`runs.ts`), and a suite injects a small gap
+	 * to observe comment lines without a wall-clock minute.
+	 */
+	heartbeatMs?: number;
+}
+
+/**
+ * Build the API app: bearer gate over every `/api/*` route, then the three
+ * route groups — sessions (REST), runs (SSE), files (reports + plots).
+ *
+ * The gate is ONE middleware line: `bearerAuth` does only what its hono docs
+ * promise (standard `Authorization: Bearer` comparison); the token's PROVENANCE
+ * (`AGENTBI_API_TOKEN`) is composition's knowledge, never spelled here.
+ */
+export function buildApp(deps: ServerDeps): Hono {
+	// A composition bug (an empty token) would otherwise make bearerAuth accept
+	// `Bearer ` with an empty credential — caught here naming the key, per the
+	// repository's makeReportTools posture.
+	if (deps.token === "") {
+		throw new Error(
+			"buildApp requires a non-empty token: AGENTBI_API_TOKEN is read by apiTokenFrom (serve.ts) before composition.",
+		);
+	}
+	const app = new Hono();
+	app.use("/api/*", bearerAuth({ token: deps.token }));
+	registerSessionRoutes(app, { sessions: deps.sessions, readThreadMessages: deps.readThreadMessages });
+	registerRunRoutes(app, {
+		source: narrowRunSource(deps.runtime),
+		sessions: deps.sessions,
+		titleModel: deps.titleModel,
+		heartbeatMs: deps.heartbeatMs,
+	});
+	registerFileRoutes(app, { reportsDir: deps.reportsDir, plotsDir: deps.plotsDir });
+	return app;
+}

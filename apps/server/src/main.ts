@@ -2,34 +2,46 @@
  * Main Server Entry Point
  *
  * The wiring, and nothing else: resolve where things are, open the data layer,
- * boot the metric layer (two-rung ladder), build the agent runtime, and end in
- * the REPL — interactive, or one `--ask` question. It runs at **module top
- * level**; there is no module-entry guard and no exported function, because a
- * guard here would mean importing this file for its types runs the whole boot:
- * real DuckDB, a real ChromaDB heartbeat, and a paid generation run. The
- * guard's spelling is not written here — that is gate **G1** working.
+ * boot the metric layer (two-rung ladder), build the agent runtime — and end
+ * in the consumer the argv names. It runs at **module top level**; there is no
+ * module-entry guard and no exported function, because a guard here would mean
+ * importing this file for its types runs the whole boot: real DuckDB, a real
+ * ChromaDB heartbeat, and a paid generation run. The guard's spelling is not
+ * written here — that is gate **G1** working.
  *
- * Order of key reads: `boot` reads an LLM key **lazily** (`createLlm` only
- * inside a stage that runs), so a generating-free boot needs none; the agent
- * roles read their conf-declared keys **eagerly here, AFTER boot** via
- * `createChatModel` — now THREE roles (orchestrator, subagents, and, since S6,
- * the redactor's `reportWriter`) — and a missing key fails naming it. The
- * eager read includes the reportWriter role too, as an accepted posture
- * change (S6): the redactor's spec holds a construction-time reference, so
- * its model must exist at startup regardless. The REPL is the
- * user-facing entry point until a web UI exists (no route is wired; the hono
- * `POST /ask` wrap is a future slice over the same `ask()` contract).
+ * **The entry branch (card 4): the server is the DEFAULT.**
+ * `bun run start` serves the API + SSE backend (`src/server/serve.ts` →
+ * `startServer`): authenticated REST for sessions and their messages, one SSE
+ * stream per run, reports list/read, and plot serving. `bun run start --
+ * --cli` is the REPL — and `--ask "<question>"`, the REPL's one-shot shape, is
+ * inherited by it (`entryMode`, serve.ts: the one argv contract in one
+ * testable place). Both entries run the SAME composition below: the runtime,
+ * the ONE pg pool, the SAME persistence.
+ *
+ * Order of key reads, every one a **fail-fast within milliseconds of the
+ * entry**: server mode first reads `AGENTBI_API_TOKEN` (the entry-mode
+ * decision is typed at the very top, so the token guard is the FIRST thing
+ * that can throw, naming the key); `DATABASE_URL` is validated next. Both
+ * are millisecond-fast because both later paths can spend: `openDataLayer`
+ * may heartbeat ChromaDB and boot may spend the whole LLM generation budget.
+ * `boot` itself reads LLM keys **lazily** (`createLlm` only inside a stage
+ * that runs); the agent roles read their conf-declared keys **eagerly here,
+ * AFTER boot** via `createChatModel` — now THREE roles (orchestrator,
+ * subagents, reportWriter) — and a missing key fails naming it. The eager
+ * read includes the reportWriter role too, as an accepted posture change
+ * (S6).
  *
  * **Persistence is composed HERE, one pool for both consumers** (S3): a single
  * `DATABASE_URL` pool backs the Prisma Session rows and langgraph's
  * `PostgresSaver` checkpointer, which is injected into the runtime — ONE
  * saver for the whole process, so REPL threads persist too (they never
  * receive Session rows: the REPL gets `ask` alone; only an API conversation
- * owns a `Session`). `DATABASE_URL` is read eagerly here because both
- * entries run on durable continuity, and it is validated FIRST — above the
- * data-layer open and the boot ladder (which can spend the whole LLM
- * generation budget) — so a missing value fails in milliseconds, naming the
- * key (Bun loads `.env` from cwd, same rule as the LLM keys' conf roles).
+ * owns a `Session`).
+ *
+ * **Graceful shutdown is the server branch's responsibility** (the card's
+ * review flag): SIGINT/SIGTERM stop the Bun server (active SSE connections
+ * close; a run's answer lives in the checkpointer, not the socket) and close
+ * the pool, then the process exits.
  */
 
 import { ConfigLoader } from "config";
@@ -44,13 +56,24 @@ import { roleModel, createChatModel } from "./agents/chat-model";
 import { oneShotQuestion, runRepl } from "./agents/repl";
 import { stdIo } from "./agents/stdio";
 import { openPersistence } from "./persistence";
+import { apiTokenFrom, entryMode, startServer } from "./server/serve";
+
+const entryModeNow = entryMode(process.argv);
+// The typed entry decision: server mode's token is READ HERE — the FIRST
+// millisecond (before the DATABASE_URL guard, before the data layer can
+// heartbeat ChromaDB or boot can spend the generation budget) —
+// `apiTokenFrom` failing the boot naming the key (or the charset, see serve.ts).
+const entry =
+	entryModeNow === "server" ? { mode: "server" as const, token: apiTokenFrom(process.env) } : { mode: "cli" as const };
 
 const databaseUrl = process.env.DATABASE_URL;
 if (databaseUrl === undefined) {
-	// Validated FIRST, milliseconds in: openDataLayer may heartbeat ChromaDB
-	// and boot may spend the whole LLM generation budget, and neither is
-	// reachable without the pool both persistence consumers share (G1: the
-	// env read stays process.env — no accessor spelling anywhere).
+	// The fail-fast peer of the token guard above, also milliseconds in:
+	// openDataLayer may heartbeat ChromaDB and boot may spend the whole LLM
+	// generation budget, and neither is reachable without the pool both
+	// persistence consumers share. (In server mode the token ran first — the
+	// two guards are peers, each a millisecond throw that names the key.)
+	// (G1: the env read stays process.env — no accessor spelling anywhere).
 	throw new Error(
 		"DATABASE_URL is not set — persistence (Session rows + agent checkpoints) needs it. " +
 			"Copy apps/server/.example_env into .env and set the key (Bun loads .env from cwd).",
@@ -78,13 +101,21 @@ const result = await boot(realDeps(paths, dataLayer, configLoader), {
 
 const persistence = await openPersistence({ databaseUrl });
 
+const reportsDir = resolveReportsDir(result.config.conf, paths.reports);
+const plotsDir = resolvePlotsDir(result.config.conf, paths.plots);
+
+// The subagents tier: the runtime's doers AND the titling model are the SAME
+// ONE instance (card 4's titling decision — cheap-model semantics are already
+// the conf's `llm.subagents`; no new role, no new client).
+const subagentsModel = createChatModel(roleModel(result.config.conf, "subagents"));
+
 const runtime = await createAgentRuntime({
 	configLoader: result.registry.getConfigLoader(), // the sanctioned seam, injected
 	dataLayer,
 	models: {
 		orchestrator: createChatModel(roleModel(result.config.conf, "orchestrator")),
 		// boot's guard makes the null-throw unreachable for every role here.
-		subagents: createChatModel(roleModel(result.config.conf, "subagents")),
+		subagents: subagentsModel,
 		reportWriter: createChatModel(roleModel(result.config.conf, "reportWriter")),
 	},
 	// The ONE saver for the whole process: durable continuity for API
@@ -94,12 +125,12 @@ const runtime = await createAgentRuntime({
 	// The redactor's write root: the resolver's derived default, with an
 	// operator's optional conf `reports:` override composed here — the same
 	// kind of conf-read composition as `buildEmbeddingFunction(conf)` above.
-	reportsDir: resolveReportsDir(result.config.conf, paths.reports),
+	reportsDir,
 	// The plots write root (the create_plot tool): the resolver's derived
 	// default, with an operator's optional conf `plots:` override composed
 	// here — the same kind of conf-read composition as `buildEmbeddingFunction`
 	// above.
-	plotsDir: resolvePlotsDir(result.config.conf, paths.plots),
+	plotsDir,
 	// The tracked skills tree, ONE root path — the runtime owns the backend,
 	// the permissions and the group conventions (`/analysis/` domains,
 	// `/reporting/` redactor); main never names deepagents-relative paths (the
@@ -107,15 +138,66 @@ const runtime = await createAgentRuntime({
 	skills: paths.skills,
 });
 
-const io = stdIo();
-const code = await runRepl(runtime, io.io, { oneShot: oneShotQuestion(process.argv) });
-io.closeIo();
-// Both persistence consumers ride the one pool: end it only after the REPL
-// (its continuity writes included) is done with it.
-await persistence.close();
-// `process.exitCode` over `process.exit(code)`: a hard exit can truncate large
-// piped answers (Node's stdout writes are asynchronous); the set exit code is
-// delivered on natural exit, after stdout has flushed — and every handle IS
-// closed here: the readline reader ends with `closeIo`, and one-shot stdin is
-// never read, so nothing else holds the process open.
-process.exitCode = code;
+if (entry.mode === "cli") {
+	// The REPL branch, byte-for-byte the pre-card behavior: interactive with
+	// the banner, or the one `--ask` question — stdout carries answers (and
+	// nothing else in one-shot), stderr the failures.
+	const io = stdIo();
+	const code = await runRepl(runtime, io.io, { oneShot: oneShotQuestion(process.argv) });
+	io.closeIo();
+	// Both persistence consumers ride the one pool: end it only after the REPL
+	// (its continuity writes included) is done with it.
+	await persistence.close();
+	// `process.exitCode` over `process.exit(code)`: a hard exit can truncate large
+	// piped answers (Node's stdout writes are asynchronous); the set exit code is
+	// delivered on natural exit, after stdout has flushed — and every handle IS
+	// closed here: the readline reader ends with `closeIo`, and one-shot stdin is
+	// never read, so nothing else holds the process open.
+	process.exitCode = code;
+} else {
+	// The SERVER branch (the default). stdout stays clean: `startServer` writes
+	// its listen line to stderr, like every boot line, and SSE frames are the
+	// only thing stdout may carry in a piped future.
+	const serving = startServer({
+		runtime,
+		sessions: persistence.sessions,
+		readThreadMessages: persistence.readThreadMessages,
+		reportsDir,
+		plotsDir,
+		token: entry.token,
+		// The titler is the SAME instance the domain subagents run on.
+		titleModel: subagentsModel,
+	});
+	// Graceful shutdown: stop the server (active SSE connections close — a
+	// run's answer lives in the checkpointer, not in the socket), then close
+	// the pool both persistence consumers share, then exit.
+	//
+	// **Reentrancy + watchdog.** The stopping flag makes a SECOND signal a
+	// force-exit, not a re-run: `stopEverything` is not reentrant (the pool
+	// close is one-shot), and a second Ctrl-C is the operator demanding OUT —
+	// common pattern, exit 130. The watchdog is a REF'D (not unref'd — it must
+	// hold the process open to fire) timer that force-exits if the close has
+	// not settled within ~5s, so a wedged pool can never hang the process on
+	// the operator's signal; it is cleared on natural completion, which keeps
+	// the graceful exit at 0. Both forced exits take 130.
+	let stopping = false;
+	const stopEverything = (signal: string): void => {
+		if (stopping) {
+			// A second signal means the operator is done waiting.
+			process.exit(130);
+		}
+		stopping = true;
+		console.error(`${signal} — stopping the AgentBI API and closing persistence.`);
+		serving.stop();
+		const watchdog = setTimeout(() => {
+			console.error("persistence close never settled (5s) — force-exiting 130.");
+			process.exit(130);
+		}, 5000);
+		void persistence.close().finally(() => {
+			clearTimeout(watchdog);
+			process.exit(0);
+		});
+	};
+	process.on("SIGINT", () => stopEverything("SIGINT"));
+	process.on("SIGTERM", () => stopEverything("SIGTERM"));
+}
