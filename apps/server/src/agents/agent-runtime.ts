@@ -43,16 +43,18 @@
  * different instances/providers, decided by the caller reading conf's
  * `llm.*` — a missing key fails in chat-model's construction (S1).
  *
- * The checkpointer is a `MemorySaver`: the installed deepagents/langgraph
- * reject the boolean literal for root graphs ("checkpointer: true cannot be
- * used for root graphs"), and the MemorySaver IS the in-memory semantics the
- * card pins for AC 3 — the Postgres saver + the Prisma checkpointer schema
- * remain the later swap of exactly this one expression.
+ * **The checkpointer is injected.** The thread id is the continuity key, and
+ * the STORAGE behind it is the caller's composition: `deps.checkpointer` is
+ * a langgraph `BaseCheckpointSaver` — `PostgresSaver` over the shared pg pool
+ * in `main.ts` (durable, REPL and API runs alike), `MemorySaver` in the
+ * offline test fakes. The deepagents/langgraph pair rejects the boolean
+ * literal for root graphs ("checkpointer: true cannot be used for root
+ * graphs"), which is why the runtime carries a saver rather than a flag.
  */
 
 import { existsSync } from "node:fs";
-import { MemorySaver } from "@langchain/langgraph";
 import { createDeepAgent, FilesystemBackend, type DeepAgent, type FilesystemPermission, type SubAgent } from "deepagents";
+import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import type { BaseLanguageModel } from "@langchain/core/language_models/base";
 import type { ConfigLoader } from "config";
 import type { RunEvent } from "./run-events";
@@ -103,6 +105,12 @@ export interface AgentRuntimeDeps {
 	 * subagents) is the runtime's own knowledge below, never main's payload.
 	 */
 	skills?: string;
+	/**
+	 * The checkpointer the thread ids persist through — REQUIRED, caller-owned
+	 * composition. `PostgresSaver` (durable, both entries) in `main.ts`,
+	 * `MemorySaver` in the offline fakes; the runtime owns only the wiring.
+	 */
+	checkpointer: BaseCheckpointSaver;
 }
 
 export interface AgentRuntime {
@@ -198,7 +206,7 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 		model: deps.models.orchestrator,
 		subagents,
 		systemPrompt: orchestratorPrompt(cfg.domains),
-		checkpointer: new MemorySaver(),
+		checkpointer: deps.checkpointer,
 		// No `skills` here: the orchestrator delegates, and a parent mount would
 		// paint the doers' procedures into the delegator's prompt.
 		...skillsOptions,

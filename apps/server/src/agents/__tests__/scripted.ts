@@ -21,6 +21,8 @@ import type { ChatResult } from "@langchain/core/outputs";
 import type { ModelProfile } from "@langchain/core/language_models/profile";
 import type { BindToolsInput } from "@langchain/core/language_models/chat_models";
 import { DataIntegration, MemoryStructuredStore } from "data-integration";
+import { MemorySaver } from "@langchain/langgraph";
+import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -291,6 +293,14 @@ export interface AgentRtHarnessOptions {
 	reportWriter?: ScriptedResponder;
 	/** The same optional root the S5 seam takes: present → wired, absent → today's option bag. */
 	skills?: string;
+	/**
+	 * The checkpointer the runs persist through. DEFAULTED to the offline
+	 * fake: `MemorySaver` construction lives HERE (a test file), never in the
+	 * runtime — `createAgentRuntime` receives whatever the caller composes.
+	 * The persistence integration suite injects the real `PostgresSaver`
+	 * through it; every pre-existing call site keeps the memory default.
+	 */
+	checkpointer?: BaseCheckpointSaver;
 }
 
 /**
@@ -333,6 +343,7 @@ export async function agentRtHarness(handlers: AgentRtHarnessOptions): Promise<A
 		reportsDir,
 		plotsDir,
 		skills: handlers.skills,
+		checkpointer: handlers.checkpointer ?? new MemorySaver(),
 	});
 	return { root, loader, runtime, orchestrator, subagents, reportWriter, reportsDir, plotsDir };
 }

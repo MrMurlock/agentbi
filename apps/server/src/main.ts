@@ -19,6 +19,17 @@
  * its model must exist at startup regardless. The REPL is the
  * user-facing entry point until a web UI exists (no route is wired; the hono
  * `POST /ask` wrap is a future slice over the same `ask()` contract).
+ *
+ * **Persistence is composed HERE, one pool for both consumers** (S3): a single
+ * `DATABASE_URL` pool backs the Prisma Session rows and langgraph's
+ * `PostgresSaver` checkpointer, which is injected into the runtime — ONE
+ * saver for the whole process, so REPL threads persist too (they never
+ * receive Session rows: the REPL gets `ask` alone; only an API conversation
+ * owns a `Session`). `DATABASE_URL` is read eagerly here because both
+ * entries run on durable continuity, and it is validated FIRST — above the
+ * data-layer open and the boot ladder (which can spend the whole LLM
+ * generation budget) — so a missing value fails in milliseconds, naming the
+ * key (Bun loads `.env` from cwd, same rule as the LLM keys' conf roles).
  */
 
 import { ConfigLoader } from "config";
@@ -32,6 +43,19 @@ import { createAgentRuntime } from "./agents/agent-runtime";
 import { roleModel, createChatModel } from "./agents/chat-model";
 import { oneShotQuestion, runRepl } from "./agents/repl";
 import { stdIo } from "./agents/stdio";
+import { openPersistence } from "./persistence";
+
+const databaseUrl = process.env.DATABASE_URL;
+if (databaseUrl === undefined) {
+	// Validated FIRST, milliseconds in: openDataLayer may heartbeat ChromaDB
+	// and boot may spend the whole LLM generation budget, and neither is
+	// reachable without the pool both persistence consumers share (G1: the
+	// env read stays process.env — no accessor spelling anywhere).
+	throw new Error(
+		"DATABASE_URL is not set — persistence (Session rows + agent checkpoints) needs it. " +
+			"Copy apps/server/.example_env into .env and set the key (Bun loads .env from cwd).",
+	);
+}
 
 const paths = resolvePaths();
 // The ONE `new ConfigLoader` site (G3's occurrence count, moved here from `realDeps`):
@@ -52,6 +76,8 @@ const result = await boot(realDeps(paths, dataLayer, configLoader), {
 	forceDomainGen: process.argv.includes("--force-domain-gen"),
 });
 
+const persistence = await openPersistence({ databaseUrl });
+
 const runtime = await createAgentRuntime({
 	configLoader: result.registry.getConfigLoader(), // the sanctioned seam, injected
 	dataLayer,
@@ -61,6 +87,10 @@ const runtime = await createAgentRuntime({
 		subagents: createChatModel(roleModel(result.config.conf, "subagents")),
 		reportWriter: createChatModel(roleModel(result.config.conf, "reportWriter")),
 	},
+	// The ONE saver for the whole process: durable continuity for API
+	// conversations AND REPL threads alike (the REPL never creates a Session
+	// row — no part of the REPL's composition touches `sessions`).
+	checkpointer: persistence.saver,
 	// The redactor's write root: the resolver's derived default, with an
 	// operator's optional conf `reports:` override composed here — the same
 	// kind of conf-read composition as `buildEmbeddingFunction(conf)` above.
@@ -80,6 +110,9 @@ const runtime = await createAgentRuntime({
 const io = stdIo();
 const code = await runRepl(runtime, io.io, { oneShot: oneShotQuestion(process.argv) });
 io.closeIo();
+// Both persistence consumers ride the one pool: end it only after the REPL
+// (its continuity writes included) is done with it.
+await persistence.close();
 // `process.exitCode` over `process.exit(code)`: a hard exit can truncate large
 // piped answers (Node's stdout writes are asynchronous); the set exit code is
 // delivered on natural exit, after stdout has flushed — and every handle IS

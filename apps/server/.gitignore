@@ -43,6 +43,11 @@ config/kpis/layer.bak
 # frontend will render): generated user deliverables, like the layer above.
 reports/
 
+# The Prisma client generated into the source tree by `db:generate`
+# (`src/infra/db/generated/prisma`, biome-ignored, never edited): build
+# output, not source.
+src/infra/db/generated/
+
 # SVG renders the domain subagents' create_plot tool composes: generated
 # artifacts, like reports/ above.
 plots/
