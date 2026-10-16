@@ -1,7 +1,7 @@
 /**
  * Where everything this app reads and writes lives.
  *
- * One function, eight answers. Before this module the app had *three* answers to
+ * One function, nine answers. Before this module the app had *three* answers to
  * "where is it": `config-path.ts` for the metric-layer root, a relative
  * `./data_example/…` literal inside the composition for the import inputs, and
  * `data-integration`'s own `DUCKDB_PATH`-or-`./data/bi.db` schema default for
@@ -76,6 +76,17 @@ export interface ResolvedPaths {
 	 * file reads env, not operator conf, and touches nothing.
 	 */
 	plots: string;
+	/**
+	 * The built SPA frontend (`apps/frontend/build`) the hono server serves
+	 * same-origin with the API (`src/server/routes/static.ts`, registered LAST
+	 * on the app). The NINTH derived answer, joined skills-style from `base`
+	 * — NOT env-overridable like the import inputs: an operator variable could
+	 * only name a stale or vendored tree, and the repo-content precedent
+	 * (`skills`) holds. The dir is created by `bun run build` at the
+	 * repository root, never by this app — its absence is the static group's
+	 * remedy 404 and serve.ts's ONE stderr warn, never a boot failure.
+	 */
+	staticBuild: string;
 }
 
 /**
@@ -97,7 +108,7 @@ function configured(env: NodeJS.ProcessEnv, key: string): string | undefined {
 }
 
 /**
- * Resolve the eight paths, from `env` over `base`.
+ * Resolve the nine paths, from `env` over `base`.
  *
  * A configured path is taken **verbatim** — not normalized, not `resolve`d against
  * anything. The card's whole policy for a root that does not exist is "no guard:
@@ -119,11 +130,13 @@ export function resolvePaths(
 		schema: configured(env, "OPS_SCHEMA_PATH"),
 		excel: configured(env, "OPS_EXCEL_PATH"),
 		docs: configured(env, "DOCS_IMPORT_PATH"),
-		// The derived answers with no env key: tracked content (skills) and the
-		// reports deliverable default (reports) are not operator-variable — the
-		// operator's reports override is conf data composed in `main.ts`.
+		// The derived answers with no env key: tracked content (skills), the
+		// reports deliverable default (reports), and the built SPA (staticBuild)
+		// are not operator-variable — the operator's reports override is conf
+		// data composed in `main.ts`.
 		skills: join(base, "src", "agents", "skills"),
 		reports: join(base, "reports"),
 		plots: join(base, "plots"),
+		staticBuild: join(base, "..", "frontend", "build"),
 	};
 }

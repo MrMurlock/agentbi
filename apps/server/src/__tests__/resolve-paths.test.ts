@@ -1,7 +1,7 @@
 /**
  * Where things live, and where they are not.
  *
- * The resolver is the app's one statement of eight locations, so its cases are
+ * The resolver is the app's one statement of nine locations, so its cases are
  * about **locations**: the documented defaults, which variable overrides which
  * answer, and — the half that is easy to get wrong and expensive to discover
  * late — the answers that are deliberately *absent*. `schema` and `excel` are
@@ -37,6 +37,7 @@ describe("resolvePaths", () => {
 			skills: join(BASE, "src", "agents", "skills"),
 			reports: join(BASE, "reports"),
 			plots: join(BASE, "plots"),
+			staticBuild: join(BASE, "..", "frontend", "build"),
 		});
 	});
 
@@ -111,6 +112,7 @@ describe("resolvePaths", () => {
 			skills: join(BASE, "src", "agents", "skills"),
 			reports: join(BASE, "reports"),
 			plots: join(BASE, "plots"),
+			staticBuild: join(BASE, "..", "frontend", "build"),
 		});
 	});
 
@@ -123,6 +125,16 @@ describe("resolvePaths", () => {
 		expect(paths.dataFile).toBe(join(BASE, "data", "bi.db"));
 		expect(paths.schema).toBeUndefined();
 		expect(paths.excel).toBeUndefined();
+	});
+
+	test("the SPA build dir is the ninth derived answer: skills-style join, NOT env-overridable", () => {
+		// frontend-03: the built frontend is joined like `skills` — repo content
+		// derived from `base` (`apps/server/../frontend/build`), and no env key
+		// moves it: an operator variable could only name a stale or vendored
+		// tree, and the resolver's derivation discipline holds (also because no
+		// such key is READ here, asserted with a plausible variable spelled).
+		const paths = resolvePaths({ STATIC_BUILD_DIR: "/srv/stale-build" }, BASE);
+		expect(paths.staticBuild).toBe(join(BASE, "..", "frontend", "build"));
 	});
 
 	test("base defaults to the process's cwd", () => {
@@ -156,9 +168,12 @@ describe("resolvePaths", () => {
 			// Same discipline for the derived reports and plots answers: the tool
 			// creates the directory on demand at write time — a resolver that
 			// pre-created either would pass every literal above while breaking
-			// the "touches nothing" charter this case exists to hold.
+			// the "touches nothing" charter this case exists to hold. And the
+			// ninth answer too: the build dir is created by `bun run build`, the
+			// resolver only NAMES it (its absence is static.ts's remedy state).
 			expect(existsSync(paths.reports)).toBe(false);
 			expect(existsSync(paths.plots)).toBe(false);
+			expect(existsSync(paths.staticBuild)).toBe(false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

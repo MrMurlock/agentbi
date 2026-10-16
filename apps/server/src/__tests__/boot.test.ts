@@ -69,11 +69,12 @@ function missingRoot(): string {
 }
 
 function pathsFor(root: string) {
-	// `skills`, `reports` and `plots` are REQUIRED on ResolvedPaths (all three
-	// are derived, not env-taken): boot itself never reads any of them — main
-	// hands `skills` to the agent runtime and composes `reports`/`plots`
-	// through their conf overrides — but this literal mirrors the resolver's
-	// shape, so it derives from the same base.
+	// `skills`, `reports`, `plots` and `staticBuild` are REQUIRED on
+	// ResolvedPaths (all four are derived, not env-taken): boot itself never
+	// reads any of them — main hands `skills` to the agent runtime, composes
+	// `reports`/`plots` through their conf overrides and `staticBuildDir`
+	// through `startServer` — but this literal mirrors the resolver's shape,
+	// so it derives from the same base.
 	const base = dirname(dirname(root));
 	return {
 		root,
@@ -83,6 +84,7 @@ function pathsFor(root: string) {
 		skills: join(base, "src", "agents", "skills"),
 		reports: join(base, "reports"),
 		plots: join(base, "plots"),
+		staticBuild: join(base, "..", "frontend", "build"),
 	};
 }
 

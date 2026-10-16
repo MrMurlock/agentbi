@@ -19,12 +19,14 @@
  * argument — see `routes/runs.ts`); nothing serve-level needs re-permission
  * here. Bun's default idleTimeout stays untouched for every other request.
  *
- * **Channel discipline:** `startServer` writes ONE stderr line (the listen
- * line) with `console.error` — the app's narration channel (boot's), since
+ * **Channel discipline:** `startServer` writes stderr lines only (the listen
+ * line, plus the ONE missing-build warn when a composed build dir is missing
+ * or empty — the narration channel, boot's) with `console.error`, since
  * stdout must stay clean for streamed bodies (`--ask` answer-only, SSE
  * frames). Boot logs are stderr (scenario 8); the listen line joins them.
  */
 
+import { readdirSync } from "node:fs";
 import { buildApp, type ServerDeps } from "./app";
 
 const DEFAULT_PORT = 3000;
@@ -104,10 +106,34 @@ export interface StartedServer {
 }
 
 /**
+ * The boot-time half of the missing-build honesty (frontend-03): ONE stderr
+ * warn when the composed build dir is absent, unreadable, or EMPTY — the
+ * dev flow proxies `/api` only and must keep working without a build, so
+ * this NEVER fails the boot; the static routes answer their remedy 404
+ * meanwhile. A nonexistent dir throws `ENOENT` out of `readdirSync`, which
+ * reads here exactly like "missing" is supposed to.
+ */
+function buildDirMissingOrEmpty(buildDir: string): boolean {
+	try {
+		return readdirSync(buildDir).length === 0;
+	} catch {
+		return true;
+	}
+}
+
+/**
  * Compose, bind, serve. The listen line is stderr (the narration channel), so
  * stdout stays byte-clean in server mode.
  */
 export function startServer(deps: ServerDeps, env: NodeJS.ProcessEnv = process.env): StartedServer {
+	// ONE warn line, before the listen line joins boot's stderr narration —
+	// the dir-level signal; the remedy body itself lives in the routes.
+	if (deps.staticBuildDir !== undefined && buildDirMissingOrEmpty(deps.staticBuildDir)) {
+		console.error(
+			`The frontend build is missing or empty at ${deps.staticBuildDir} — only the API serves; ` +
+				"static routes answer a JSON 404 naming the remedy until it exists. Fix: run `bun run build` at the repository root.",
+		);
+	}
 	const app = buildApp(deps);
 	const requested = servePort(env);
 	const server = Bun.serve({ port: requested, fetch: app.fetch });

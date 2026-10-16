@@ -35,7 +35,7 @@ Non-analysts cannot query operational systems directly, and an LLM writing arbit
 ### Out of scope
 
 - Free-form natural-language-to-SQL generation by the LLM.
-- Frontend/dashboard application (visualization metadata is exported; no UI in this repo).
+- Frontend/dashboard application — the repo DOES now carry `apps/frontend`, a SvelteKit SPA (mockup views + the real API client, served same-origin by the hono server in prod, Vite-proxy dev; see `docs/stories/frontend-01-mockup-views-and-seam.md` → `frontend-02-real-api-client.md` → `frontend-03-served-spa.md`), but building out the dashboard itself stays outside this project's scope (visualization metadata is exported).
 - Production deployment, multi-tenancy, auth beyond the basic `Session` model.
 - KPIs the operational schema cannot compute rigorously (e.g. Inventory Accuracy, Service Level, satisfaction/loyalty metrics).
 

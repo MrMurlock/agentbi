@@ -164,6 +164,11 @@ if (entry.mode === "cli") {
 		readThreadMessages: persistence.readThreadMessages,
 		reportsDir,
 		plotsDir,
+		// The built SPA (`apps/frontend/build`, the resolver's ninth derived
+		// answer): composed ALWAYS in the server branch — the dir may not exist
+		// (fresh clone / dev). Then static routes answer their remedy 404 and
+		// the boot above stderr-warned once; the API keeps serving.
+		staticBuildDir: paths.staticBuild,
 		token: entry.token,
 		// The titler is the SAME instance the domain subagents run on.
 		titleModel: subagentsModel,

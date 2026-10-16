@@ -34,6 +34,7 @@ import type { TitleModel } from "./sessions/titling";
 import { registerFileRoutes } from "./routes/files";
 import { registerRunRoutes } from "./routes/runs";
 import { registerSessionRoutes } from "./routes/sessions";
+import { registerStaticRoutes } from "./routes/static";
 
 /**
  * The one face of card 2's runtime the server consumes. `streamRun` stays
@@ -85,11 +86,23 @@ export interface ServerDeps {
 	 * to observe comment lines without a wall-clock minute.
 	 */
 	heartbeatMs?: number;
+	/**
+	 * The built SPA frontend (`apps/frontend/build`), from `resolvePaths`'s
+	 * `staticBuild` — the ninth derived answer. OPTIONAL on purpose: absent →
+	 * no static routes register and this stays the API-only server, so the
+	 * API-only test compositions owe no build dir. `main.ts` composes it
+	 * ALWAYS in the server branch (the path is derived whether the dir exists
+	 * or not — a missing dir is the static group's remedy 404, never a boot
+	 * failure); the REPL branch never builds a server app.
+	 */
+	staticBuildDir?: string;
 }
 
 /**
  * Build the API app: bearer gate over every `/api/*` route, then the three
- * route groups — sessions (REST), runs (SSE), files (reports + plots).
+ * route groups — sessions (REST), runs (SSE), files (reports + plots) — and,
+ * ONLY when the caller composed a built SPA in, the static group LAST (the
+ * wildcard fallback behind every concrete route, with its own `/api` decline).
  *
  * The gate is ONE middleware line: `bearerAuth` does only what its hono docs
  * promise (standard `Authorization: Bearer` comparison); the token's PROVENANCE
@@ -114,5 +127,13 @@ export function buildApp(deps: ServerDeps): Hono {
 		heartbeatMs: deps.heartbeatMs,
 	});
 	registerFileRoutes(app, { reportsDir: deps.reportsDir, plotsDir: deps.plotsDir });
+	// Static LAST, and only when the built SPA was composed in: the wildcard
+	// fallback sits behind every concrete `/api` route (precedence pinned by
+	// the static suite, not assumed from the router), and the `/api` DECLINE
+	// inside `registerStaticRoutes` is what keeps an unmatched, tokened API
+	// GET honest in both build states.
+	if (deps.staticBuildDir !== undefined) {
+		registerStaticRoutes(app, { buildDir: deps.staticBuildDir });
+	}
 	return app;
 }

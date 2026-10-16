@@ -6,7 +6,10 @@
  * server stops.
  */
 
-import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { apiTokenFrom, entryMode, servePort, startServer } from "../serve";
 import { buildApp, type ServerDeps } from "../app";
 import { stubRuntime } from "./streamless-runtime";
@@ -109,6 +112,89 @@ describe("startServer — one real serve case over the loopback", () => {
 		}
 		// After stop, the socket is closed: an attempt fails to connect.
 		await expect(fetch(`http://localhost:${started.port}/api/sessions`)).rejects.toBeTruthy();
+	});
+});
+
+describe("startServer — the missing-build narration (frontend-03, one stderr warn)", () => {
+	/** Reuses serve.test's real-socket posture; the narration lines ride console.error (stderr). */
+	function depsWith(staticBuildDir?: string): ServerDeps {
+		return {
+			runtime: stubRuntime,
+			sessions: memorySessionStore(),
+			readThreadMessages: async () => [],
+			reportsDir: "/tmp/agentbi-no-reports",
+			plotsDir: "/tmp/agentbi-no-plots",
+			token: "real-token",
+			titleModel: { invoke: async () => ({}) },
+			staticBuildDir,
+		};
+	}
+
+	/** Warn lines are narrated, not branched: exactly the calls naming the missing build. */
+	function warnLines(spy: { mock: { calls: unknown[][] } }): string[] {
+		return spy.mock.calls
+			.flatMap((call) => call.map((line) => String(line)))
+			.filter((line) => line.includes("frontend build"));
+	}
+
+	const dirs: string[] = [];
+
+	afterEach(() => {
+		while (dirs.length > 0) {
+			rmSync(dirs.pop() as string, { recursive: true, force: true });
+		}
+	});
+
+	test("a MISSING staticBuildDir warns ONCE on stderr naming `bun run build`, and STILL binds (dev flow keeps working)", () => {
+		const spy = spyOn(console, "error");
+		const missingDir = join(tmpdir(), "agentbi-never-built", "build"); // never created
+		const started = startServer(depsWith(missingDir), { PORT: "0" });
+		try {
+			expect(started.port).toBeGreaterThan(0); // the boot NEVER failed
+			const lines = warnLines(spy);
+			expect(lines.length).toBe(1);
+			expect(lines[0]).toContain("bun run build");
+		} finally {
+			started.stop();
+			spy.mockRestore();
+		}
+	});
+
+	test("an EMPTY staticBuildDir warns too; a populated one does not, and absent means no warn at all", () => {
+		const root = mkdtempSync(join(tmpdir(), "srv-warn-"));
+		dirs.push(root);
+		const emptyDir = join(root, "build");
+		mkdirSync(emptyDir, { recursive: true });
+		const populatedDir = join(root, "real-build");
+		mkdirSync(populatedDir, { recursive: true });
+		writeFileSync(join(populatedDir, "index.html"), "<html>shell</html>");
+
+		const emptySpy = spyOn(console, "error");
+		const emptyStarted = startServer(depsWith(emptyDir), { PORT: "0" });
+		try {
+			expect(warnLines(emptySpy).length).toBe(1);
+		} finally {
+			emptyStarted.stop();
+			emptySpy.mockRestore();
+		}
+
+		const populatedSpy = spyOn(console, "error");
+		const populatedStarted = startServer(depsWith(populatedDir), { PORT: "0" });
+		try {
+			expect(warnLines(populatedSpy)).toEqual([]);
+		} finally {
+			populatedStarted.stop();
+			populatedSpy.mockRestore();
+		}
+
+		const absentSpy = spyOn(console, "error");
+		const absentStarted = startServer(depsWith(), { PORT: "0" });
+		try {
+			expect(warnLines(absentSpy)).toEqual([]);
+		} finally {
+			absentStarted.stop();
+			absentSpy.mockRestore();
+		}
 	});
 });
 
