@@ -1,0 +1,438 @@
+/**
+ * Chat composition: the rune `$state` module driving off the `AgentBIApi`
+ * seam and its `RunEvent` stream (module map: "Chat / reports state
+ * composition"). Views render off this module only — they never import the
+ * mock, the event union spellings, or the blob logic.
+ *
+ * What it owns:
+ * - the session list (`ensureSessions` lazily hydrates; re-fetches are exact:
+ *   the server/mocks title BEFORE the stream starts — runs.ts:151-158 — so
+ *   the send flow re-fetches as soon as `sendPrompt` resolves and the row is
+ *   titled from the moment the run begins);
+ * - the selected session + its thread turns: the read-back shape
+ *   `{role, content}` only, collapsed into render turns;
+ * - the send flow: in-flight turn assembly from the `RunEvent` stream —
+ *   deltas append to the active AI turn (reasoning deltas ride the same
+ *   message lifecycle as their OWN field, separate from the prose), tool and
+ *   subagent rounds surface as per-event ActivityRows in strict arrival
+ *   order (DOM order IS event order), `run.done`'s `answer` finalizes in
+ *   place, `run.failed` renders a visible error state;
+ * - the new-chat flow: the client mints the UUID and carries it on
+ *   `createSession` — the id never has fake server authority;
+ * - the select/new-chat failure surface (`selectError`, fix-slice-5 review
+ *   amendment): the state's OWN catches in `select`/`startNewChat` name the
+ *   failure honestly — a 401 is the auth dialog's instead (the same
+ *   `dialogOwnsFailure` predicate the boot catch uses; chat → auth is acyclic).
+ *
+ * It is a FACTORY (`createChatState`) precisely so the offline tests can
+ * build a fresh instance over a fresh mock (the auth seam is injectable for
+ * the same reason); the module-level `chat` is the single instance the views
+ * compose through. No Stop/cancel affordance exists here — the server has no
+ * cancel endpoint (card non-goal).
+ */
+
+import { api } from "../api/index.js";
+import type { AgentBIApi, RunEvent, SessionSummary } from "../api/types.js";
+import { auth, type AuthState } from "./auth.svelte.js";
+import { plotCache } from "./plot-cache.svelte.js";
+
+export type ChatTurnStatus = "complete" | "streaming" | "failed";
+
+/**
+ * One activity row's resolved state. `interrupted` exists ONLY for the
+ * terminal-less stream-death path — a run.done/run.failed terminal never
+ * mints it (the card's stream-death pin).
+ */
+export type ActivityStatus = "running" | "ok" | "error" | "interrupted";
+
+/** One tool round, rendered as its own row. `output` is deliberately absent — the surface never renders tool payloads. */
+export interface ToolActivityRow {
+	kind: "tool";
+	/** The `callId` of the round: envelope-guaranteed and unique per call — THE {#each} key. */
+	key: string;
+	name: string;
+	emitter: string;
+	status: ActivityStatus;
+	/** `tool.start`'s `input` as the compacted JSON one-liner from the envelope; null when the round carried none. */
+	input: string | null;
+}
+
+/**
+ * One subagent delegation row. The envelope carries only the name, and a run
+ * may delegate to the same subagent repeatedly, so this row is keyed by a
+ * CLIENT-MINTED monotonic arrival identity (the event's `seq` stays an
+ * internal reconciliation fact — usable, never rendered).
+ */
+export interface SubagentActivityRow {
+	kind: "subagent";
+	/** The client-minted arrival counter value — THE {#each} key. */
+	key: number;
+	name: string;
+	status: ActivityStatus;
+}
+
+/** One per-event activity row of the in-flight turn, in strict arrival order. */
+export type ActivityRow = ToolActivityRow | SubagentActivityRow;
+
+/** One render turn. No timestamps, no ids — the honest view of the thread. */
+export interface ChatTurn {
+	role: "user" | "ai";
+	/** The turn's prose: message deltas append here; `run.done`'s answer replaces it. */
+	content: string;
+	/** Reasoning deltas of the in-flight message lifecycle; null when there is none. */
+	reasoning: string | null;
+	/**
+	 * The per-event activity rows of this turn, in arrival order (never
+	 * regrouped). Separate from the prose on purpose: activity appends and
+	 * status flips must not re-render (re-parse) the markdown answer. Rows
+	 * persist across `run.done`/`run.failed` — the completed turn keeps its
+	 * streamed activity until a re-selection drops them honestly
+	 * (histories carry `{role, content}` only).
+	 */
+	activity: ActivityRow[];
+	status: ChatTurnStatus;
+	/** The run's terminal error — set by `run.failed` (or a rejected `sendPrompt`). */
+	error?: string;
+}
+
+/** The readable face the views bind to. */
+export interface ChatStateView {
+	readonly sessions: SessionSummary[];
+	readonly selectedId: string | null;
+	readonly turns: ChatTurn[];
+	readonly streaming: boolean;
+	/**
+	 * The boot-honesty line (phase-2 card): the layout's boot catch sets it
+	 * when a first hydration fails OUTSIDE the auth dialog's ownership (the
+	 * server-down case — a 401 already opened the dialog instead). Cleared on
+	 * any successful refresh; re-settable by a failing rehydrate from the
+	 * same layout catch. Writable by design: the layout is its composer.
+	 */
+	listError: string | null;
+	/**
+	 * The select/new-chat failure line (fix-slice-5 review amendment): THIS
+	 * module's own catches in `select`/`startNewChat` set it with the server's
+	 * message the moment it happens — surface first, always before anything
+	 * else moves. A 401 is NOT double-surfaced: the dialog owns it (the same
+	 * `dialogOwnsFailure()` predicate the boot catch reads). Cleared by the
+	 * next successful select of a REAL thread or a successful
+	 * `startNewChat`; the tolerant refresh a failed select runs NEVER clears
+	 * it — it must not erase the story it currently holds. A drop to the init
+	 * state (`select(null)`) also leaves it: the open-failure line is the
+	 * last truth about the list until a real open lands or a new chat starts.
+	 * Readonly: unlike `listError` (composed by the layout's catch), the
+	 * surfacing lives entirely inside this module.
+	 */
+	readonly selectError: string | null;
+}
+
+/** The actions the shell and the views call. */
+export interface ChatStateActions {
+	/** Lazily hydrate the session list — idempotent across mount effects. */
+	ensureSessions(): Promise<void>;
+	/** Re-fetch the session list now (the title moment of a run). */
+	refreshSessions(): Promise<void>;
+	/** Select a session (null = the init state); loads its thread read-back. */
+	select(id: string | null): Promise<void>;
+	/**
+	 * Client-minted UUID → `createSession` → selected. Returns the new id —
+	 * the id is only meaningful on SUCCESS: a failed create surfaces
+	 * `selectError` and RETHROWS (never swallowed, never returned), the
+	 * sidebar/`send` catches are the callers' own honesty paths.
+	 */
+	startNewChat(): Promise<string>;
+	/** Send one prompt: auto-starts a session in the init state, plays the run stream. */
+	send(prompt: string): Promise<void>;
+}
+
+export type ChatState = ChatStateView & ChatStateActions;
+
+const userTurn = (content: string): ChatTurn => ({
+	role: "user",
+	content,
+	reasoning: null,
+	activity: [],
+	status: "complete",
+});
+
+const streamingTurn = (): ChatTurn => ({
+	role: "ai",
+	content: "",
+	reasoning: "",
+	activity: [],
+	status: "streaming",
+});
+
+/** Read-back turns: the honest `{role, content}` collapse, nothing more. */
+const historyTurn = (message: { role: "user" | "ai"; content: string }): ChatTurn => ({
+	role: message.role,
+	content: message.content,
+	reasoning: null,
+	activity: [],
+	status: "complete",
+});
+
+/**
+ * One RunEvent applied to the in-flight turn. Tool rows correlate by the
+ * envelope's `callId` (tool.end carries NO name); subagent rows take their
+ * `{#each}` key from the caller's client-minted arrival counter — the
+ * event's `seq` stays an internal fact, never rendered.
+ */
+function applyRunEvent(turn: ChatTurn, event: RunEvent, nextSubagentKey: () => number): void {
+	switch (event.type) {
+		case "run.start":
+			// The rows list stays empty until a round speaks.
+			break;
+		case "reasoning.delta":
+			turn.reasoning = (turn.reasoning ?? "") + event.text;
+			break;
+		case "message.delta":
+			turn.content += event.text;
+			// Tokens may land mid-stream: prime the cache incrementally.
+			plotCache.prime(turn.content);
+			break;
+		case "tool.start":
+			// One row per tool.start, status `running` until its `tool.end`
+			// (correlated by `callId` — the envelope carries NO name on ends).
+			// The input rides as the compacted JSON one-liner from the envelope
+			// itself; nothing is invented or fetched.
+			turn.activity.push({
+				kind: "tool",
+				key: event.callId,
+				name: event.name,
+				emitter: event.emitter,
+				status: "running",
+				input: event.input === undefined ? null : JSON.stringify(event.input),
+			});
+			break;
+		case "tool.end": {
+			// Resolved IN PLACE by `callId` — no duplicate row, no name guessing.
+			const row = turn.activity.find(
+				(candidate): candidate is ToolActivityRow => candidate.kind === "tool" && candidate.key === event.callId,
+			);
+			if (row !== undefined) {
+				row.status = event.status;
+			}
+			break;
+		}
+		case "subagent.start":
+			// Rows are keyed by the client-minted arrival identity, NEVER by
+			// name — repeat delegations to one subagent must not collide.
+			turn.activity.push({
+				kind: "subagent",
+				key: nextSubagentKey(),
+				name: event.name,
+				status: "running",
+			});
+			break;
+		case "subagent.end": {
+			// FIFO over the unresolved same-name rows: the OLDEST running row of
+			// this name resolves — interleaved dispatches stay unambiguous.
+			const row = turn.activity.find(
+				(candidate) => candidate.kind === "subagent" && candidate.name === event.name && candidate.status === "running",
+			);
+			if (row !== undefined) {
+				row.status = event.status;
+			}
+			break;
+		}
+		case "run.done":
+			// The final answer REPLACES the deltas — the same turn the server's
+			// read-back will carry, so a re-fetch after the run shows the same
+			// prose. The streamed reasoning and the activity rows PERSIST in the
+			// completed turn — they arrived live; only a re-selection drops
+			// them, honestly, with the `{role, content}` read-back.
+			turn.content = event.answer;
+			turn.reasoning = (turn.reasoning ?? "") || null;
+			turn.status = "complete";
+			plotCache.prime(event.answer);
+			break;
+		case "run.failed":
+			// A terminal resolves rows normally — every scripted round ended in
+			// its own event before this; no row is minted `interrupted` here.
+			turn.status = "failed";
+			turn.error = event.error;
+			break;
+	}
+}
+
+/**
+ * The factory the module map's unit tests build over a fresh mock, and the
+ * views' singleton follows from.
+ */
+export function createChatState(data: AgentBIApi, authState: AuthState = auth): ChatState {
+	let sessions = $state<SessionSummary[]>([]);
+	let selectedId = $state<string | null>(null);
+	let turns = $state<ChatTurn[]>([]);
+	let streaming = $state(false);
+	/** The boot-honesty line the layout's catch composes; cleared by any successful refresh. */
+	let listError = $state<string | null>(null);
+	/**
+	 * The select/new-chat failure line, owned by this module's own catches —
+	 * written ONLY inside `select`/`startNewChat`, never by a caller.
+	 */
+	let selectError = $state<string | null>(null);
+	let hydrated = false;
+	/** Selection races: only the latest `getThread` lands into `turns`. */
+	let selectionSeq = 0;
+	/**
+	 * The client-minted monotonic arrival counter subagent rows key on. One
+	 * run streams at a time (`streaming` guard), so one factory-wide counter
+	 * is strictly monotonic across the run's arrival order.
+	 */
+	let arrivalCounter = 0;
+
+	async function ensureSessions(): Promise<void> {
+		if (!hydrated) {
+			await refreshSessions();
+			hydrated = true;
+		}
+	}
+
+	async function refreshSessions(): Promise<void> {
+		sessions = await data.listSessions();
+		// A successful refresh is the truth: any stale boot failure line goes.
+		listError = null;
+	}
+
+	async function select(id: string | null): Promise<void> {
+		if (id === selectedId) return;
+		selectedId = id;
+		turns = [];
+		if (id === null) return;
+		const seq = ++selectionSeq;
+		try {
+			const history = await data.getThread(id);
+			if (seq !== selectionSeq) return; // a later selection won the race
+			turns = history.map(historyTurn);
+			for (const turn of turns) {
+				plotCache.prime(turn.content);
+			}
+			// The next successful select is the truth: the stale open-failure
+			// line goes the moment the read-back actually lands.
+			selectError = null;
+		} catch (error) {
+			// The state-owned select surface (fix-slice-5 review amendment).
+			// A superseded attempt stays silent — the newer selection's own
+			// catch already governs the surface.
+			if (seq !== selectionSeq) return;
+			const owns = authState.dialogOwnsFailure(); // read BEFORE anything moves
+			if (!owns) {
+				// (a) surface FIRST, with the server's own message — before
+				// anything else in the failure path happens.
+				selectError = error instanceof Error ? error.message : String(error);
+			}
+			// (b) a highlighted row never survives its own failure — and a 401
+			// drops it too: the dialog just took over the story.
+			selectedId = null;
+			// (c) THEN the list refresh, failure-tolerant: `refreshSessions`
+			// has no internal catch, so an untolerated rejection would reject
+			// `select()` itself straight into the void sidebar site (both
+			// `getThread` AND `listSessions` fail when the server is down).
+			// Its failure must not escape and needs NO second surface:
+			// `selectError` already holds the first failure at this moment —
+			// which is also why its SUCCESS must not clear that line.
+			void refreshSessions().catch(() => {});
+		}
+	}
+
+	async function startNewChat(): Promise<string> {
+		const id = crypto.randomUUID();
+		try {
+			const created = await data.createSession(id);
+			sessions = [created, ...sessions]; // newest first, like the list
+		} catch (error) {
+			// Surface + RETHROW (fix-slice-5 review amendment): the id is only
+			// meaningful on success — never swallowed, never returned. The
+			// 401 case is the dialog's (same `dialogOwnsFailure` family as
+			// `select`); the rethrow still travels: the sidebar's enumerated
+			// `void startNewChat().catch(() => {})` keeps its void site clean,
+			// and `send`'s catch takes the no-turn branch to the composer.
+			if (!authState.dialogOwnsFailure()) {
+				selectError = error instanceof Error ? error.message : String(error);
+			}
+			throw error;
+		}
+		await select(id);
+		return id;
+	}
+
+	async function send(prompt: string): Promise<void> {
+		const trimmed = prompt.trim();
+		if (trimmed.length === 0 || streaming) return;
+		streaming = true;
+		let turn: ChatTurn | null = null;
+		try {
+			const id = selectedId ?? (await startNewChat());
+			turns.push(userTurn(trimmed));
+			turns.push(streamingTurn());
+			// The LIVE reference — re-read through the rune proxy after the push:
+			// mutating a pre-push raw object would bypass the reactive copy.
+			turn = turns[turns.length - 1] ?? null;
+			// The title side effect happened BEFORE the stream starts
+			// (runs.ts:151-158): the row is titled by the time this resolves, so
+			// the re-fetch from here on carries it — exactly the card scenario.
+			const run = await data.sendPrompt(id, trimmed);
+			await refreshSessions();
+			for await (const event of run) {
+				applyRunEvent(turn, event, () => ++arrivalCounter);
+			}
+		} catch (error) {
+			// A send failure is a VISIBLE failed turn, never a silent toast: the
+			// in-flight AI turn takes the error state. (`run.failed` already
+			// finalized its own turn inside `applyRunEvent`; this branch is only
+			// a thrown `sendPrompt`/stream.)
+			if (turn !== null && turn.status === "streaming") {
+				turn.status = "failed";
+				turn.error = error instanceof Error ? error.message : String(error);
+				// Stream death, pinned honesty: this is the ONLY path that mints
+				// `interrupted`. A terminal-less stream (dropped connection) left
+				// rows claiming `running`, which a spinner renders dishonestly —
+				// every still-running row (tools AND subagents) resolves here to
+				// the result-unknown presentation (the view's copy says the
+				// stream ended, never "falló la herramienta").
+				for (const row of turn.activity) {
+					if (row.status === "running") {
+						row.status = "interrupted";
+					}
+				}
+			} else {
+				throw error;
+			}
+		} finally {
+			streaming = false;
+		}
+	}
+
+	return {
+		get sessions() {
+			return sessions;
+		},
+		get selectedId() {
+			return selectedId;
+		},
+		get turns() {
+			return turns;
+		},
+		get streaming() {
+			return streaming;
+		},
+		get listError() {
+			return listError;
+		},
+		set listError(value: string | null) {
+			listError = value;
+		},
+		get selectError() {
+			return selectError;
+		},
+		ensureSessions,
+		refreshSessions,
+		select,
+		startNewChat,
+		send,
+	};
+}
+
+/** The ONE instance the shell and the views compose through. */
+export const chat = createChatState(api, auth);

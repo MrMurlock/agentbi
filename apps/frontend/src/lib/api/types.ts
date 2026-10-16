@@ -1,0 +1,158 @@
+/**
+ * The frontend's data seam, typed ONCE for both fillings: the phase-1 mock
+ * modules (in-memory scripts) and the phase-2 real client (REST + fetch-streamed
+ * SSE). Phase 2 swaps the modules behind `AgentBIApi` and NO view rewrite
+ * happens — views and state import only `#lib/api`, never a mock fixture or an
+ * event-assembly detail.
+ *
+ * `RunEventFields` + `RunEvent` below are a **verbatim copy** of
+ * `apps/server/src/agents/run-events.ts:19-71` (pointer, never an import — no
+ * cross-app dependency). `sendPrompt` returns `Promise<AsyncIterable<RunEvent>>`
+ * deliberately: the phase-2 client parses `event:`/`data:` frames into exactly
+ * these objects (EventSource cannot authenticate), and the mock yields the same
+ * typed objects from an async generator. No "get stream by url string" shape
+ * may ever invite an `<img src>` or EventSource design.
+ *
+ * Supporting data shapes mirror the server's honest read-backs with pointer
+ * comments; the chat-history shape is `{role, content}` ONLY — no timestamps,
+ * no per-message ids (locked out of scope).
+ */
+
+/** [verbatim copy · apps/server/src/agents/run-events.ts:18-26] The fields every event carries, whatever its discrimination. */
+export interface RunEventFields {
+	/** Stable id of the whole run (one `streamRun` call). */
+	runId: string;
+	/** 1-based, strictly increasing within the run; assigned at emit order. */
+	seq: number;
+	/** The checkpointer thread the run continued or started. */
+	threadId: string;
+}
+
+/** [verbatim copy · apps/server/src/agents/run-events.ts:28-71] */
+export type RunEvent =
+	| { type: "run.start"; runId: string; seq: number; threadId: string }
+	| {
+			type: "message.delta";
+			runId: string;
+			seq: number;
+			threadId: string;
+			/** Groups every delta of one message lifecycle; reasoning deltas share it within a message. */
+			messageId: string;
+			text: string;
+	  }
+	| {
+			type: "reasoning.delta";
+			runId: string;
+			seq: number;
+			threadId: string;
+			/** The same message the text deltas belong to. */
+			messageId: string;
+			text: string;
+	  }
+	| {
+			type: "tool.start";
+			runId: string;
+			seq: number;
+			threadId: string;
+			callId: string;
+			name: string;
+			emitter: string;
+			input?: unknown;
+	  }
+	| {
+			type: "tool.end";
+			runId: string;
+			seq: number;
+			threadId: string;
+			callId: string;
+			emitter: string;
+			status: "ok" | "error";
+			output?: unknown;
+	  }
+	| { type: "subagent.start"; runId: string; seq: number; threadId: string; name: string }
+	| { type: "subagent.end"; runId: string; seq: number; threadId: string; name: string; status: "ok" | "error" }
+	| { type: "run.done"; runId: string; seq: number; threadId: string; answer: string }
+	| { type: "run.failed"; runId: string; seq: number; threadId: string; error: string };
+
+/**
+ * Raised by `getPlotAsset` for an id NOTHING serves — the 404 in the phase-2
+ * client's terms — and by nothing else: transport trouble (a hiccup, a 5xx, an
+ * aborted fetch) rejects with whatever real error the client lets through,
+ * never this one. That distinction is load-bearing: the plot cache memoizes
+ * ONLY `UnknownPlotError` rejections as permanent misses, so a transport
+ * failure stays retryable on a later fill/prime while a mis-typed id stops
+ * re-fetching forever. The phase-2 client maps the
+ * `GET /api/plots/:id.svg` 404 to this error; every other seam face keeps its
+ * plain rejections (unknown sessions/reports are one-off reads, not carried by
+ * a retried cache).
+ */
+export class UnknownPlotError extends Error {
+	readonly plotId: string;
+
+	constructor(plotId: string) {
+		super(`No plot asset '${plotId}'.`);
+		this.name = "UnknownPlotError";
+		this.plotId = plotId;
+	}
+}
+
+/** One turn of a session thread. [pointer · apps/server/src/persistence/thread-peek.ts:24-27] — the honest read-back shape, nothing more. */
+export interface ThreadMessage {
+	role: "user" | "ai";
+	content: string;
+}
+
+/**
+ * One row of the session list. [pointer ·
+ * apps/server/src/persistence/session-store.ts:19-25 `SessionRow`] minus the
+ * timestamps the views never render and phone-home nothing about. `id` IS the
+ * thread id (client-minted UUID, carried on `createSession`); `title` is `null`
+ * until the session's first run titles it.
+ */
+export interface SessionSummary {
+	id: string;
+	title: string | null;
+	lastMessage: string | null;
+}
+
+/** One row of the global reports list. [pointer · apps/server/src/server/routes/files.ts:66] */
+export interface ReportSummary {
+	name: string;
+	size: number;
+	/** ISO instant of the file's mtime, as the server serializes it. */
+	mtime: string;
+}
+
+/**
+ * THE seam. View modules (and the state composition behind them) consume the
+ * app through this interface only:
+ *
+ * - `listSessions` — the session list, newest first (the server lists by
+ *   creation desc).
+ * - `createSession(id)` — the client mints the UUID; duplicating a known id is
+ *   a rejected call (the server answers 409).
+ * - `getThread(id)` — the conversation read-back, oldest first; unknown id →
+ *   rejected call (the server answers 404).
+ * - `getReports` / `getReport(name)` — the `.md` names together with their
+ *   stat row, and the report's markdown text.
+ * - `getPlotAsset(id)` — the SVG TEXT for `plot:<id>` (16-hex ids). The mock
+ *   returns a baked-in fixture string; the phase-2 client fetches
+ *   `GET /api/plots/:id.svg` with an Authorization header and returns its
+ *   text. Blob/object-URL creation stays cache-side, never in the seam. An id
+ *   nothing serves rejects with `UnknownPlotError` — the definitive miss the
+ *   plot cache memoizes; transport failures reject normally and stay
+ *   retryable.
+ * - `sendPrompt(id, prompt)` — begins one run on the session's thread. The
+ *   title side effect the server does before the stream starts
+ *   (apps/server/src/server/routes/runs.ts:151-158) happens by the time the
+ *   promise resolves: any later `listSessions()` returns the titled row.
+ */
+export interface AgentBIApi {
+	listSessions(): Promise<SessionSummary[]>;
+	createSession(id: string): Promise<SessionSummary>;
+	getThread(id: string): Promise<ThreadMessage[]>;
+	getReports(): Promise<ReportSummary[]>;
+	getReport(name: string): Promise<string>;
+	getPlotAsset(id: string): Promise<string>;
+	sendPrompt(id: string, prompt: string): Promise<AsyncIterable<RunEvent>>;
+}
