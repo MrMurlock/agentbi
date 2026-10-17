@@ -143,6 +143,46 @@ describe("skills content — the data-references skill teaches the pinned cap nu
 	});
 });
 
+describe("skills content — the plotting skill teaches chart selection (T3)", () => {
+	/** The tracked skill body the subagents read through the disclosure. */
+	function plottingBody(): string {
+		return readFileSync(join(TRACKED_SKILLS, "analysis", "plotting", "SKILL.md"), "utf8");
+	}
+
+	test("visualizationType is taught as a SUGGESTION with a default map, never an obligation", () => {
+		const body = plottingBody();
+		expect(body).toContain("es una SUGERENCIA, no una orden");
+		expect(body).toContain("declara por qué si lo cambias");
+		expect(body).toContain("punto de partida por defecto");
+		// The obligation stance of the pre-T3 skill is gone from the file.
+		expect(body).not.toContain("deja que ese tipo declarado dirija");
+	});
+
+	test("the decision list covers the pinned chart forms, aggregate-before-plot and failure modes intact", () => {
+		const body = plottingBody();
+		// The decision list (T3): each pinned form teaches its mark and its when.
+		expect(body).toContain("la forma de los datos y la pregunta deciden, no la costumbre");
+		expect(body).toContain("Serie temporal");
+		expect(body).toContain("`line`");
+		expect(body).toContain("Categorías comparables o rankeadas");
+		expect(body).toContain("etiquetas son largas");
+		expect(body).toContain("Distribución de un valor");
+		expect(body).toContain("histograma");
+		expect(body).toContain("Dos columnas numéricas");
+		expect(body).toContain("`point`");
+		expect(body).toContain("Proporción del total con pocas partes");
+		expect(body).toContain("`arc`");
+		expect(body).toContain("apilado");
+		// Aggregate-before-plot stays, with the cap and the failure-mode rows.
+		expect(body).toContain("≤ 5000 filas");
+		expect(body).toContain("antes de graficar");
+		expect(body).toContain("NO falla la compilación");
+		// The report-token spelling is plain text (the T5 discipline the skill
+		// must not unteach — the slice-2 reconciliation item).
+		expect(body).not.toContain("`plot:");
+	});
+});
+
 describe("skills wiring — the spec pins (the specs the runtime is composed from)", () => {
 	interface SpecHarness {
 		loader: ConfigLoader;

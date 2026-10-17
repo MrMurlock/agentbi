@@ -157,6 +157,20 @@ describe("the tracked prompt files", () => {
 		expect(reportWriter).toContain("ANTES de componer");
 	});
 
+	/**
+	 * T3 (agent-output-01): the declarative visualizationType is a SUGGESTION —
+	 * rule 4's "let it drive" clause is the behavior the plotting-skill rework
+	 * removed, so the subagent prompt must not teach it again.
+	 */
+	test("the subagent guidance treats visualizationType as a suggestion — the drive-it clause is gone", () => {
+		const subagent = subagentPrompt(comercial, []);
+		expect(subagent).toContain(
+			"treat the declared type as a SUGGESTION, not an order: pick the mark the reference's shape and the question call for",
+		);
+		expect(subagent).toContain("override it when the shape says otherwise");
+		expect(subagent).not.toContain("let it drive the chart type");
+	});
+
 	test("an empty domain's digest is the to-be-generated line, chosen in code", () => {
 		expect(EMPTY_KPI_DIGEST).toBe("KPIs are being generated for this domain; run list_kpis to check.");
 
