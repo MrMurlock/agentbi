@@ -275,7 +275,7 @@ export interface AgentRtHarness {
 	orchestrator: ScriptedChatModel;
 	subagents: ScriptedChatModel;
 	reportWriter: ScriptedChatModel;
-	/** The DEFAULTED temp reports dir the redactor's `write_report` tool writes into. */
+	/** The reports dir the harness composes behind (defaulted tempfile or the caller's). */
 	reportsDir: string;
 	/** The DEFAULTED temp plots dir, beside reportsDir (consumed by the plot tool slice). */
 	plotsDir: string;
@@ -311,6 +311,14 @@ export interface AgentRtHarnessOptions {
 	 * unavailable-corpus chain, offline, with NO Chroma and NO network.
 	 */
 	vector?: MemoryVectorStore;
+	/**
+	 * An override for the reports dir the runtime is composed around (T6).
+	 * DEFAULTED to a fresh temp dir; the override is handed through VERBATIM —
+	 * the harness never creates it — so the missing-directory grace cases pass
+	 * a path that does not exist and pin exactly what `createAgentRuntime`
+	 * builds over it. An existing override dir is the caller's to populate.
+	 */
+	reportsDir?: string;
 }
 
 /**
@@ -319,7 +327,8 @@ export interface AgentRtHarnessOptions {
  * conf roles — the whole composition offline. `skills` (optional, default
  * none) is the same optional root the S5 seam takes: present → wired, absent →
  * today's option bag. `reportsDir` defaults to a fresh temp dir (cleaned with
- * the harness's other dirs), because the runtime's deps require the path.
+ * the harness's other dirs), because the runtime's deps require the path; the
+ * `reportsDir` override (T6) replaces it verbatim — created or not.
  */
 export async function agentRtHarness(handlers: AgentRtHarnessOptions): Promise<AgentRtHarness> {
 	const root = writeConfigRoot();
@@ -343,7 +352,7 @@ export async function agentRtHarness(handlers: AgentRtHarnessOptions): Promise<A
 		// redactor pays nothing, and the redactor suite's pins pass explicit ones.
 		respond: handlers.reportWriter ?? ((): ScriptedTurn => "reporte listo"),
 	});
-	const reportsDir = tempDir("rt-reports-");
+	const reportsDir = handlers.reportsDir ?? tempDir("rt-reports-");
 	// The harness mirrors the runtime's required paths; plotsDir gains a
 	// defaulted temp dir beside reportsDir (the wired create_plot tool
 	// consumes it).

@@ -136,6 +136,27 @@ describe("the tracked prompt files", () => {
 		expect(orchestrator).not.toContain("the .md path");
 	});
 
+	/**
+	 * T6 (agent-output-01): the reports directory is DISCOVERABLE — one line per
+	 * affected prompt, and nothing else in prose names it. The orchestrator's
+	 * sentence is the card's verbatim pin; the redactor's line directs it to
+	 * read prior reports before composing. Both say reads only — the deny-write
+	 * is the runtime's rule, not prose.
+	 */
+	test("the prompts name the reports directory: the orchestrator's read-only pointer and the redactor's prior-reports line", () => {
+		const orchestrator = orchestratorPrompt([comercial, finanzas, logistica]);
+		// The card's exact sentence, as a numbered rule beside the delegation rules.
+		expect(orchestrator).toContain(
+			"Delivered reports live at `/reports/<name>.md` — read them with read_file when useful; READ-ONLY — `write_report` is the delivery path",
+		);
+
+		const reportWriter = reportWriterPrompt();
+		expect(reportWriter).toContain("/reports/");
+		expect(reportWriter).toContain("read_file");
+		expect(reportWriter).toContain("reportes anteriores parecidos en");
+		expect(reportWriter).toContain("ANTES de componer");
+	});
+
 	test("an empty domain's digest is the to-be-generated line, chosen in code", () => {
 		expect(EMPTY_KPI_DIGEST).toBe("KPIs are being generated for this domain; run list_kpis to check.");
 

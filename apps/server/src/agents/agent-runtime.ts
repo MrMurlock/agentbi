@@ -24,10 +24,16 @@
  *
  * **Skills are one injected root; the group convention stays inside.** `skills`
  * is the skills content directory (tracked tree, resolved by `resolvePaths`),
- * and when present the runtime mounts ONE read-only `FilesystemBackend` over
- * it: the deny-write permission both answers write/edit AND delete (delete is
- * write-class in deepagents), `virtualMode` confines the backend to the
- * skills tree, and the `"/analysis/"` group is handed to every domain subagent
+ * and when present the runtime mounts ONE read-only `CompositeBackend` over
+ * it: the skills tree is the DEFAULT backend (a plain `FilesystemBackend`),
+ * and a `"/reports/"` route lands delivered reports on a second
+ * `FilesystemBackend` over the resolved reports dir — deepagents' prefix
+ * stripping routes `/reports/<name>.md` through it while `/analysis/…` keeps
+ * going to the default, so every agent reads past reports through its OWN fs
+ * tools (ls/read_file/glob/grep) with no new tool anywhere. The deny-write
+ * permission both answers write/edit AND delete (delete is write-class in
+ * deepagents), `virtualMode` confines both backends to their own tree, and
+ * the `"/analysis/"` group is handed to every domain subagent
  * (`SubAgent.skills` — custom subagents do NOT inherit, so the spec must carry
  * it) while the orchestrator gets none — it delegates; the skills are the
  * doers' procedures. `undefined` wiring keeps TODAY's exact option bag: the
@@ -53,7 +59,15 @@
  */
 
 import { existsSync } from "node:fs";
-import { createDeepAgent, FilesystemBackend, type DeepAgent, type FilesystemPermission, type SubAgent } from "deepagents";
+import {
+	CompositeBackend,
+	createDeepAgent,
+	FilesystemBackend,
+	type AnyBackendProtocol,
+	type DeepAgent,
+	type FilesystemPermission,
+	type SubAgent,
+} from "deepagents";
 import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import type { BaseLanguageModel } from "@langchain/core/language_models/base";
 import type { ConfigLoader } from "config";
@@ -147,14 +161,27 @@ export interface AgentRuntime {
 const DOMAIN_SKILL_SOURCES = ["/analysis/"] as const;
 
 /**
+ * The composite's reports route — the ONLY routing addition to the shared fs
+ * surface. Deepagents routes every path starting with (or equal to) this
+ * prefix into the reports backend, stripping the prefix, so `/reports/<name>`
+ * is the agents' logical address for a delivered report file.
+ */
+const REPORTS_ROUTE = "/reports/" as const;
+
+/**
  * Assemble the runtime. The subagents are compiled with the conf's `subagents`
  * model and the orchestrator with its own — the two roles' divergence is a
  * conf decision this function simply carries.
  *
- * The skills seam, when wired: ONE read-only `FilesystemBackend` over the
- * injected root (deny-write, which deepagents also reads as deny-delete),
- * `/analysis/` passed to every domain subagent — a plain optional positional
- * pass-through into `buildDomainSubagentSpecs`, not a group decision there.
+ * The skills seam, when wired: ONE read-only `CompositeBackend` per agent —
+ * the skills tree as the default backend, the resolved reports dir on the
+ * `"/reports/"` route (T6), and the `"/analysis/"` group passed to every
+ * domain subagent — a plain optional positional pass-through into
+ * `buildDomainSubagentSpecs`, not a group decision there. Both backends'
+ * constructors are inert over a missing root (`FilesystemBackend` stats only
+ * at tool time), so construction never breaks on an uncreated `reports/` —
+ * the tool-time behavior is an empty listing or a not-found marking, never a
+ * thrown agent surface, and that grace is tested, not warned about.
  */
 export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentRuntime> {
 	const cfg = await deps.configLoader.get();
@@ -163,11 +190,23 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 	// every agent) and the permit list (a spec-level override would REPLACE the
 	// inherited rules — none of ours declares one, so they all inherit). Absent
 	// `skills` keeps every key off the bag: today's option bag, untouched.
-	const skillsOptions: { backend?: FilesystemBackend; permissions?: FilesystemPermission[] } = deps.skills
+	const skillsOptions: { backend?: AnyBackendProtocol; permissions?: FilesystemPermission[] } = deps.skills
 		? {
-				backend: new FilesystemBackend({ rootDir: deps.skills, virtualMode: true }),
-				// `virtualMode` already confines every agent to the skills tree; the
-				// deny rule makes the tree read-only, and `delete` consults the SAME
+				// The ONE read surface every agent shares. Routing is deepagents'
+				// own prefix stripping: `/reports/<file>` lands on the reports
+				// backend keyed `/file`, `/analysis/…` stays on the skills tree.
+				// Reads work for both; the deny-write rule is evaluated at the
+				// TOOL level against the LOGICAL path — before any routing — so
+				// `/reports/…` writes are denied by the same top-level rule that
+				// guards the skills tree, and `write_report` stays the only
+				// writer of report files. `virtualMode` confines each backend to
+				// its own root even under the composite.
+				backend: new CompositeBackend(
+					new FilesystemBackend({ rootDir: deps.skills, virtualMode: true }),
+					{ [REPORTS_ROUTE]: new FilesystemBackend({ rootDir: deps.reportsDir, virtualMode: true }) },
+				),
+				// `virtualMode` already confines every agent to the routed tree; the
+				// deny rule makes both trees read-only, and `delete` consults the SAME
 				// write-class rules (deepagents' delete tool reports the deny with
 				// its own parenthetical). First match wins; permissive default.
 				permissions: [{ operations: ["write"], paths: ["/**"], mode: "deny" }],
