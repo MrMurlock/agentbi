@@ -12,6 +12,10 @@
  *   inert, asserted on the `link` override's own mechanism;
  * - token→URL rendering through `resolve` for BOTH shapes — the bare
  *   `plot:<id>` prose token AND the `![alt](plot:<id>)` image token;
+ * - the T5 codespan tolerance: a code span whose ENTIRE content is exactly
+ *   one token rides the plot pipeline (the historical backtick-wrapped
+ *   threads); any other span — surrounding text, multiple tokens, or no
+ *   token — stays literal inert `<code>`;
  * - the cache-miss fallback stated once: the raw `plot:<id>` token stays
  *   visible as plain text inside a bounded Skeleton-styled placeholder —
  *   no `<img>` rendered at all, no broken-image icon, no fake chart;
@@ -25,9 +29,14 @@ import { renderMarkdown } from "./render.js";
 const PLOT_ID = "9f8e7d6c5b4a3210";
 const PLOT_TOKEN = `plot:${PLOT_ID}`;
 
-/** A resolver like the plot cache's: the hit url for the one fixture id, undefined otherwise. */
+/** The id carried by the VERBATIM historical thread the T5 tolerance pins (cb578d2c's tail). */
+const HISTORICAL_ID = "7ea77967abb8cca0";
+
+/** A resolver like the plot cache's: the hit url for the fixture ids, undefined otherwise. */
 function resolve(id: string): string | undefined {
-	return id === PLOT_ID ? "blob:https://agentbi.test/51c2a58f-4c9e-4a71-ae6d-904b64b6b4b5" : undefined;
+	if (id === PLOT_ID) return "blob:https://agentbi.test/51c2a58f-4c9e-4a71-ae6d-904b64b6b4b5";
+	if (id === HISTORICAL_ID) return "blob:https://agentbi.test/historical-tail-plot";
+	return undefined;
 }
 
 describe("renderMarkdown · the link renderer override (DOM-free href parity, fold-in 1)", () => {
@@ -190,9 +199,49 @@ describe("renderMarkdown · the plot token pipeline", () => {
 		expect(out).not.toContain("<img");
 	});
 
-	test("the token inside a code span is respected as literal text, not a slot", () => {
-		const out = renderMarkdown("usa `" + PLOT_TOKEN + "` literalmente", resolve);
+	test("T5 tolerance — the VERBATIM historical tail (backtick-wrapped token) renders the plot slot, not <code>", () => {
+		const out = renderMarkdown(
+			"- **Valor de Inventario por Bodega/Tienda** — `plot:" + HISTORICAL_ID + "`",
+			resolve,
+		);
+		expect(out).toContain("<img");
+		expect(out).toContain('src="blob:https://agentbi.test/historical-tail-plot"');
+		expect(out).toContain(`data-plot-id="${HISTORICAL_ID}"`);
+		expect(out).not.toContain("<code>");
+	});
+
+	test("T5 tolerance — a code span holding ONLY one miss id renders the Skeleton chip, not code", () => {
+		const UNKNOWN = "fedcba0987654321";
+		const out = renderMarkdown("`plot:" + UNKNOWN + "`", () => undefined);
+		expect(out).not.toContain("<img");
+		expect(out).not.toContain("<code>");
+		expect(out).toContain(`plot:${UNKNOWN}`); // the token stays readable
+		expect(out).toContain("data-plot-id");
+		expect(out).toContain("animate-pulse"); // the Skeleton styling
+	});
+
+	test("codespan with surrounding text INSIDE the span stays literal code — no trimming leniency, no partial matches", () => {
+		const out = renderMarkdown("usa `" + PLOT_TOKEN + " y más` literalmente", resolve);
 		expect(out).toContain("<code>");
+		expect(out).not.toContain("<img");
+	});
+
+	test("a code span holding MORE than one plot token stays literal code (no search inside spans)", () => {
+		const out = renderMarkdown("`plot:9f8e7d6c5b4a3210 plot:0123456789abcdef`", resolve);
+		expect(out).toContain("<code>");
+		expect(out).not.toContain("<img");
+	});
+
+	test("token-prefixed content stays code too — `ls plot:<id>` is honest literal text", () => {
+		const out = renderMarkdown("`ls plot:9f8e7d6c5b4a3210`", resolve);
+		expect(out).toContain("<code>");
+		expect(out).not.toContain("<img");
+	});
+
+	test("plain code spans with no token are untouched", () => {
+		const out = renderMarkdown("`código` y `foo`", resolve);
+		expect(out).toContain("<code>código</code>");
+		expect(out).toContain("<code>foo</code>");
 		expect(out).not.toContain("<img");
 	});
 

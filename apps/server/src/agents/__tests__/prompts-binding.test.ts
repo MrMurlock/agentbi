@@ -92,6 +92,29 @@ describe("the tracked prompt files", () => {
 		expect(prompt).not.toContain("{{");
 	});
 
+	/**
+	 * T5 (agent-output-01): the plot token is taught PLAIN TEXT — backtick-wrapped
+	 * tokens render as `<code>`, not charts, so NO template may teach the wrapping
+	 * habit. Both sentences pinned exactly; the backticked spelling banned in both.
+	 */
+	test("the plot-token spelling rule teaches plain text — neither template backticks the token or its example", () => {
+		const orchestrator = orchestratorPrompt([comercial, finanzas, logistica]);
+		expect(orchestrator).toContain(
+			"reference it as plot:<id> right after its title (plain text; never inside backticks, quotes, or code",
+		);
+		// The example rides the em-dash prose form, not wrapped text of any kind.
+		expect(orchestrator).toContain("Tendencia de ingresos mensuales — plot:9835f209a402504b");
+
+		const subagent = subagentPrompt(comercial, []);
+		expect(subagent).toContain(
+			"reference it as plot:<id>, written as plain text right after the title — never inside backticks, quotes, or code",
+		);
+
+		// No template wraps any plot spelling in backticks — nothing teaches the habit.
+		expect(orchestrator).not.toContain("`plot:");
+		expect(subagent).not.toContain("`plot:");
+	});
+
 	test("an empty domain's digest is the to-be-generated line, chosen in code", () => {
 		expect(EMPTY_KPI_DIGEST).toBe("KPIs are being generated for this domain; run list_kpis to check.");
 

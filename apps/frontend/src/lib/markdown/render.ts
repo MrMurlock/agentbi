@@ -13,11 +13,25 @@
  * instance without a browser window — the bun test harness rides this branch)
  * and must never be the sole guarantee.
  *
- * The plot pipeline rides the same instance, both pinned shapes:
+ * The plot pipeline rides the same instance, three pinned shapes:
  *
  * - `![alt](plot:<id>)` — image-shape, handled by the `image` renderer override;
  * - a bare `plot:<id>` in prose — handled by a custom inline `plotToken`
- *   extension tokenizer marking marks consumes directly.
+ *   extension tokenizer marking marks consumes directly;
+ * - a code span whose ENTIRE content is exactly one `plot:<id>` token — the
+ *   historical answers' backtick-wrapped spelling, taught by the orchestrator
+ *   prompt's own example (agent-output-01 T5; old threads read back through
+ *   the pipeline forever) — handled by a narrow `codespan` renderer override
+ *   over the same token path. RENDERER SEMANTICS CHANGE, stated here: a code
+ *   span that is nothing but a plot token is not code by intent — it renders
+ *   the plot slot (miss → the Skeleton chip). The rule is deliberately
+ *   narrow, DOM-free: `token.text` matching the anchored whole-span regex,
+ *   the whole span, no trimming; every OTHER code span — surrounding text
+ *   inside the backticks, multiple tokens, or no token — returns `false`
+ *   and rides marked's default escaping. "Code spans are safe by
+ *   construction" therefore still holds: the override can only ever emit the
+ *   same escaped `renderPlotToken` output the bare-token path emits, never
+ *   the span's raw content.
  *
  * The `link` renderer override holds hrefs to the same DOM-free guarantee
  * parity as `renderer.html` (fold-in 1, pinned in the card): only `https:` and
@@ -52,6 +66,13 @@ const PLOT_TOKEN = /^plot:([a-f0-9]{16})(?![a-f0-9])/;
 
 /** The bare-token search, for the extension tokenizer's next-position hook. */
 const PLOT_TOKEN_ANYWHERE = /plot:[a-f0-9]{16}(?![a-f0-9])/;
+
+/**
+ * The codespan tolerance's whole-span match: the ENTIRE code span must be
+ * exactly one token — anchored at both ends, no trimming leniency, no other
+ * text. Anything else defers to marked's default code rendering.
+ */
+const PLOT_TOKEN_EXACT = /^plot:([a-f0-9]{16})$/;
 
 /**
  * DOMPurify's default allowed-URI scheme list, extended with `blob:` — the
@@ -150,6 +171,16 @@ export function renderMarkdown(markdown: string, resolve: PlotResolver): string 
 				const match = /^plot:([a-f0-9]{16})(?![a-f0-9])$/.exec(token.href);
 				if (match === null) return false;
 				return renderPlotToken(match[1] ?? "", token.text, resolve, true);
+			},
+			// The T5 tolerance (see the header note): a code span whose entire
+			// content is exactly one plot token renders the plot slot — the
+			// historical backtick-wrapped spelling of old threads — through the
+			// SAME renderPlotToken path the bare-token extension uses. Any other
+			// span returns false: marked's default renders it as inert code.
+			codespan: (token: Tokens.Codespan) => {
+				const match = PLOT_TOKEN_EXACT.exec(token.text);
+				if (match === null) return false;
+				return renderPlotToken(match[1] ?? "", "Gráfico", resolve, false);
 			},
 		},
 		extensions: [
