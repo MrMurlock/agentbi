@@ -117,9 +117,10 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
   samples and the orchestrator aggregates prose. `docs/research/server-adoption-blockers.md` §8
   carries the dated postscript pointing here.
 - **The skills seam (`src/agents/skills/{analysis,reporting}`, tracked) and the redactor.** The runtime
-  mounts a `FilesystemBackend` in `virtualMode` over the one skills root (`paths.skills`), with
+  mounts a read-only `CompositeBackend` in `virtualMode` over the one skills root (`paths.skills`)
+  plus `/reports/` (reads on every agent, writes denied), with
   deny-write — and write-deny also denies delete. Conventions, never deepagents paths in app code:
-  `/analysis/` (`bi-analysis`, `decision-support`) on every domain subagent, `/reporting/` (`reporte-ejecutivo`,
+  `/analysis/` (`bi-analysis`, `data-references`, `decision-support`, `plotting`) on every domain subagent, `/reporting/` (`reporte-ejecutivo`,
   `reporte-anomalias`, `reporte-bajo-demanda`) on the redactor; the orchestrator gets none. The redactor
   (`redactor.ts`) is the runtime's first agent-reachable disk write: `write_report` composes an `.md`
   report into `conf.reports.path` (or the resolved `apps/server/reports` default) — the file write lives

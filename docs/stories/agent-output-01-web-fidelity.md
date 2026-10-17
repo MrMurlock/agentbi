@@ -1,6 +1,6 @@
 # Agent output reads correctly on the web (the fidelity batch: T1–T7)
 
-- Status: Ready
+- Status: Complete (slices 1-6 delivered and reviewed)
 
 ## Outcome
 
