@@ -20,6 +20,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AIMessage, type BaseMessage, HumanMessage } from "@langchain/core/messages";
+import type { AgentMiddleware } from "langchain";
 import { MemoryStructuredStore } from "data-integration";
 import type { ConfigLoader, KPIDefinition } from "config";
 import {
@@ -29,7 +30,9 @@ import {
 	writeConfigRoot,
 } from "./scripted";
 import { asLangChainTool, buildDomainSubagentSpecs, DOMAIN_TOOL_NAMES } from "../domain-subagents";
+import { buildRedactorSpec } from "../redactor";
 import { lastAiText } from "../agent-runtime";
+import { contextErrorShield } from "../tools";
 import { ToolSurfaceError, makeKpiTools } from "../tools";
 
 /** The scripted orchestrator: ONE task call, then the aggregate citing the subagent's reply. */
@@ -191,6 +194,37 @@ describe("the domain subagent specs", () => {
 			const names = (spec.tools ?? []).map((t: { name?: string }) => String(t.name));
 			expect(names.filter((name) => name === "search_company_context")).toHaveLength(1);
 		}
+	});
+
+	/** T1's shield-mount seam: the middleware rides the SPEC, the only mount deepagents delivers to non-forked subagents. */
+	test("the domain specs carry the context-error shield middleware; the redactor spec carries none", async () => {
+		const root = writeConfigRoot();
+		const dataModule = await import("data-integration");
+		const configModule = await import("config");
+		const loader = new configModule.ConfigLoader(root) as ConfigLoader;
+		const dataLayer = new dataModule.DataIntegration({
+			engines: { structured: new MemoryStructuredStore() },
+		});
+		const subagents = new ScriptedChatModel({ role: "subagents", respond: (): ScriptedTurn => "S" });
+		const shield = contextErrorShield();
+		const sentinel = { name: "sentinel-middleware" } as never as AgentMiddleware;
+
+		const specs = await buildDomainSubagentSpecs(loader, dataLayer, subagents, {}, plotDir(), undefined, [shield, sentinel]);
+
+		// Every domain spec — the surface `search_company_context` lives on — carries
+		// BOTH middleware, in the given order; and an omitted mount (a specHarness
+		// construction) keeps the bag byte-identical.
+		for (const spec of specs) {
+			expect((spec.middleware ?? []).map((middleware) => middleware.name)).toEqual([shield.name, sentinel.name]);
+		}
+		const plain = await buildDomainSubagentSpecs(loader, dataLayer, subagents, {}, plotDir(), undefined);
+		for (const spec of plain) {
+			expect(spec.middleware).toBeUndefined();
+		}
+
+		// NOWHERE else: the redactor carries no context tool, so it must not
+		// inherit the shield through its own spec either.
+		expect(buildRedactorSpec({ model: subagents, reportsDir: plotDir(), plotsDir: plotDir() }).middleware).toBeUndefined();
 	});
 
 	/** The bound list_kpis answers for ITS domain — the only domain-scoped tool. */

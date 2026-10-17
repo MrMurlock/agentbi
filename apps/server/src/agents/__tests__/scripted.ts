@@ -21,6 +21,7 @@ import type { ChatResult } from "@langchain/core/outputs";
 import type { ModelProfile } from "@langchain/core/language_models/profile";
 import type { BindToolsInput } from "@langchain/core/language_models/chat_models";
 import { DataIntegration, MemoryStructuredStore } from "data-integration";
+import type { MemoryVectorStore } from "data-integration";
 import { MemorySaver } from "@langchain/langgraph";
 import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -301,6 +302,15 @@ export interface AgentRtHarnessOptions {
 	 * through it; every pre-existing call site keeps the memory default.
 	 */
 	checkpointer?: BaseCheckpointSaver;
+	/**
+	 * An optional injected vector store backing the fixture layer's documents
+	 * engine. DEFAULTED to none (the harness layer goes documents-less, exactly
+	 * as every pre-existing call site built it); the context-error-shield case
+	 * passes a `MemoryVectorStore` so an (empty) store refuses the search
+	 * collection with the engines' canonical `Unknown collection` template — the
+	 * unavailable-corpus chain, offline, with NO Chroma and NO network.
+	 */
+	vector?: MemoryVectorStore;
 }
 
 /**
@@ -315,7 +325,9 @@ export async function agentRtHarness(handlers: AgentRtHarnessOptions): Promise<A
 	const root = writeConfigRoot();
 	const loader = new Loader(root);
 	const dataLayer = new DataIntegration({
-		engines: { structured: new MemoryStructuredStore() },
+		engines: handlers.vector
+			? { structured: new MemoryStructuredStore(), vector: handlers.vector }
+			: { structured: new MemoryStructuredStore() },
 	}) as unknown as import("../../data-access").DataLayer;
 	const orchestrator = new ScriptedChatModel({
 		role: "orchestrator",

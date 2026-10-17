@@ -62,7 +62,7 @@ import { runEventStream } from "./run-stream";
 import { buildDomainSubagentSpecs } from "./domain-subagents";
 import { buildRedactorSpec } from "./redactor";
 import { kpiDigest, orchestratorPrompt } from "./prompts-binding";
-import { type MakeKpiToolsOptions, ToolSurfaceError } from "./tools";
+import { type MakeKpiToolsOptions, contextErrorShield, ToolSurfaceError } from "./tools";
 import type { DataLayer } from "../data-access";
 
 export { lastAiText } from "./run-stream";
@@ -188,6 +188,11 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 		deps.plotsDir,
 		// `/analysis/` is OUR constant surfaced only when the seam is wired.
 		deps.skills ? DOMAIN_SKILL_SOURCES : undefined,
+		// The context-error shield rides EVERY domain spec — `search_company_context`
+		// is the one surface that lives nowhere else, and the spec is the only mount
+		// its middleware reaches (top-level middleware never reaches non-forked
+		// subagents). The redactor carries no context tool, so no shield for it.
+		[contextErrorShield()],
 	);
 	// The redactor is born OUTSIDE the domain registry — not a domain, not a
 	// `DOMAIN_TOOL_NAMES` member — and joins the delegation list beside it: its

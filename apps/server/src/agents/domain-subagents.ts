@@ -102,6 +102,14 @@ export async function buildDomainSubagentSpecs(
 	plotsDir: string,
 	/** One group of deepagents-relative skill sources; the S5 pass-through positional. */
 	skills?: readonly string[],
+	/**
+	 * Middleware appended to EVERY domain spec (`SubAgent.middleware` — deepagents
+	 * delivers spec-level middleware after the default one per subagent). The
+	 * context-error shield rides this seam: top-level `createDeepAgent` middleware
+	 * never reaches non-forked subagents, so the spec is the only mount that
+	 * reaches `search_company_context`. Omitted keeps every spec's bag byte-identical.
+	 */
+	middleware?: SubAgent["middleware"],
 ): Promise<SubAgent[]> {
 	const cfg = await configLoader.get();
 	const kpisByDomain = new Map<string, KPIDefinition[]>();
@@ -149,6 +157,9 @@ export async function buildDomainSubagentSpecs(
 			systemPrompt: subagentPrompt(domain, kpis),
 			tools: records.map(asLangChainTool) as SubAgent["tools"],
 			model,
+			// The shield rides the spec seam (deepagents appends spec middleware
+			// after the default one per subagent); omitted leaves the field out.
+			...(middleware ? { middleware } : {}),
 			// The group arrives whole (the boolean-with-undefined wiring above
 			// rests on empty arrays mounting nothing); omitted leaves the bag byte-identical.
 			...(skills ? { skills } : {}),

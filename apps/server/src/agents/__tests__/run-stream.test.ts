@@ -25,6 +25,7 @@
 import { describe, expect, jest, test } from "bun:test";
 import type { DeepAgent } from "deepagents";
 import type { BaseMessage } from "@langchain/core/messages";
+import { MemoryVectorStore } from "data-integration";
 import { agentRtHarness, type ScriptedTurn } from "./scripted";
 import type { AgentRuntime } from "../agent-runtime";
 import { lastAiText, runEventStream } from "../run-stream";
@@ -388,6 +389,78 @@ describe("run.failed — the tool lane's error never escapes the envelope", () =
 				// The run itself still ends through the ONE terminal lane.
 				expect(terminal.type).toBe("run.failed");
 				expect((terminal as { error: string }).error).toContain("kpi_que_no_existe");
+
+				// No rejected promise was left unobserved, and nothing reached a channel.
+				expect(rejections).toHaveLength(0);
+				for (const channel of channels) {
+					expect((console[channel] as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(0);
+				}
+			} finally {
+				process.off("unhandledRejection", observer);
+				jest.restoreAllMocks();
+			}
+		},
+	);
+});
+
+describe("the context-error shield — search_company_context fails NON-lethally (T1)", () => {
+	test(
+		"an unavailable corpus: the subagent's search throws, tool.end carries status \"error\" at its emitter," +
+			" and the run STILL ends run.done with the composed answer; console clean, no unhandled rejection",
+		async () => {
+			const rejections: unknown[] = [];
+			const observer = (reason: unknown) => {
+				rejections.push(reason);
+			};
+			process.on("unhandledRejection", observer);
+			const channels = ["log", "warn", "error", "info", "debug"] as const;
+			for (const channel of channels) {
+				jest.spyOn(console, channel).mockImplementation(() => undefined);
+			}
+			try {
+				// The UNAVAILABLE corpus, offline: a MemoryVectorStore with NO
+				// `company-context` collection rejects the search with the engines'
+				// canonical `Unknown collection` template — the exact raw rejection
+				// the context tool keys to the not-imported row before it throws.
+				const h = await agentRtHarness({
+					orchestrator: oneTaskThenAggregate("domain-comercial", "¿qué dice la política de crédito?", "LA RESPUESTA FINAL"),
+					subagents: (messages: BaseMessage[]) => {
+						const last = messages[messages.length - 1];
+						if (last?.getType() === "tool") {
+							// The shield's ToolMessage reached the model as a marked
+							// tool result: the answer is composed WITHOUT the corpus.
+							return { text: `sin corpus, respondo igual: ${typeof last?.content === "string" ? last?.content : ""}` };
+						}
+						return { toolCalls: [{ name: "search_company_context", args: { query: "política de crédito" }, id: "call-ctx" }] };
+					},
+					vector: new MemoryVectorStore(),
+				});
+
+				const events = await collect(streaming(h.runtime)("¿Qué dice la política de crédito?", "t-shield"));
+
+				const { terminal } = assertSeriesShape(events, "t-shield");
+				// THE pin: the run continues to a NORMAL terminal — no run.failed.
+				expect(terminal.type).toBe("run.done");
+
+				// The error lane still fired at the TOOL RUNNABLE's own throw (the
+				// shield sits OUTSIDE it — run-stream's error lane is untouched):
+				// an errored end at the subagent emitter, keyed to the call.
+				const errored = events.filter(
+					(event): event is Extract<RunEvent, { type: "tool.end" }> =>
+						event.type === "tool.end" && event.status === "error",
+				);
+				expect(errored.some((event) => event.callId === "call-ctx" && event.emitter === "domain-comercial")).toBe(true);
+
+				// subagent.end stays ok — the subagent finished its turn.
+				const subEnd = events.find(isEvent("subagent.end"));
+				expect(subEnd?.name).toBe("domain-comercial");
+				expect(subEnd?.status).toBe("ok");
+
+				// The answer survives: the shield's message reached the subagent
+				// model (the canonical row) and the composed final answer cites it.
+				const answer = (terminal as { answer: string }).answer;
+				expect(answer).toContain("LA RESPUESTA FINAL");
+				expect(answer).toContain("Company context is not imported. Ask the operator to run: bun run db:docs:import");
 
 				// No rejected promise was left unobserved, and nothing reached a channel.
 				expect(rejections).toHaveLength(0);

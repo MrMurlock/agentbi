@@ -26,6 +26,11 @@ export {
 } from "./errors";
 export { makeContextTools } from "./context-tools";
 export {
+	CONTEXT_ERROR_SHIELD_NAME,
+	CONTEXT_ERROR_SHIELD_TOOL_NAMES,
+	contextErrorShield,
+} from "./context-error-shield";
+export {
 	type CreatePlotInput,
 	CreatePlotInputSchema,
 	type PlotRenderer,
