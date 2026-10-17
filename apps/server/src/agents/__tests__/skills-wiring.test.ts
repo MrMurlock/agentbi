@@ -5,7 +5,7 @@
  * Two roots, split on safety:
  * - The **tracked tree** (`src/agents/skills`, import.meta.dir-relative —
  *   `__tests__` is the sanctioned G1 exemption) mounts for the DISCLOSURE pins:
- *   the `## Skills System` block, the three analysis names, the backend-relative
+ *   the `## Skills System` block, the four analysis names, the backend-relative
  *   paths. Nothing in these runs writes; read_file is never even scripted.
  * - A **throwaway temp copy** of one skill dir mounts for the DESTRUCTIVE pins:
  *   `write_file`/`edit_file`/`delete` go through the middleware-built tools of a
@@ -18,7 +18,7 @@
  */
 
 import { execSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, jest, test } from "bun:test";
@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe("skills wiring — the disclosure pins (tracked tree, read-only use)", () => {
-	test("wired: the subagent's system message carries ## Skills System with the three analysis skills and their paths", async () => {
+	test("wired: the subagent's system message carries ## Skills System with the four analysis skills and their paths", async () => {
 		expect(existsSync(TRACKED_SKILLS)).toBe(true);
 		const h = await agentRtHarness({
 			orchestrator: oneTaskThenCite(),
@@ -78,9 +78,14 @@ describe("skills wiring — the disclosure pins (tracked tree, read-only use)", 
 		expect(subSystem).toContain("/analysis/bi-analysis/SKILL.md");
 		expect(subSystem).toContain("/analysis/decision-support/SKILL.md");
 		// The plotting skill rides the same group source — its disclosure line and
-		// its backend-relative path are pinned by name, like the two siblings.
+		// its backend-relative path are pinned by name, like the three siblings.
 		expect(subSystem).toContain("- **plotting**:");
 		expect(subSystem).toContain("/analysis/plotting/SKILL.md");
+		// data-references (T4) rides the same mounted group — the fourth analysis
+		// skill's disclosure line and its backend-relative path, pinned like the
+		// siblings; the enumeration itself stays directory-driven.
+		expect(subSystem).toContain("- **data-references**:");
+		expect(subSystem).toContain("/analysis/data-references/SKILL.md");
 		// Group-parent source convention: the paths sit under one `/analysis/` group,
 		// rendered as the group's own labeled skills source.
 		expect(subSystem).toContain("**Analysis Skills**: `/analysis/`");
@@ -103,6 +108,38 @@ describe("skills wiring — the disclosure pins (tracked tree, read-only use)", 
 			system.includes("## Skills System"),
 		);
 		expect(withBlock).toEqual([]);
+	});
+});
+
+describe("skills content — the data-references skill teaches the pinned cap numbers (T4)", () => {
+	/** The tracked skill body the subagents read through the disclosure. */
+	function skillBody(): string {
+		return readFileSync(join(TRACKED_SKILLS, "analysis", "data-references", "SKILL.md"), "utf8");
+	}
+
+	test("the taught cap numbers match the tool contracts exactly — no wrong-referent blanket survives", () => {
+		const body = skillBody();
+		// discover: ids come from describe_database + the reference field the KPI
+		// tools RETURN, never from list_kpis.
+		expect(body).toContain("Los ids NO salen de `list_kpis`");
+		expect(body).toContain("`get_kpi` y `operate_reference` DEVUELVEN");
+		// read_reference: default 10, explicit reachable to 100, offset pages.
+		expect(body).toContain("por defecto 10, tope 100");
+		expect(body).toContain("`offset` pagina");
+		// filter/join carry NO row limit.
+		expect(body).toContain("sin tope de filas");
+		// aggregate caps its OUTPUT rows at 1000.
+		expect(body).toContain("tope de salida ≤ 1000");
+		// sample: the ONLY 10 000 is the sample's SELECTION bound, never the delivery.
+		expect(body).toContain("selección ≤ 10000");
+		expect(body).toContain("nunca entrega las 10000 filas");
+		// the tool RETURNS a new reference id plus a ≤10-row preview.
+		expect(body).toContain("≤ 10 filas");
+		// plots read up to 5000 rows — aggregate first when over.
+		expect(body).toContain("5000 filas");
+		// describe_reference's output semantics are taught BEFORE operating.
+		expect(body).toContain("describe_reference ANTES de operar");
+		expect(body).toContain("`statistics` por columna");
 	});
 });
 
