@@ -13,3 +13,14 @@ llm:
   reportWriter:
     provider: zen
     model: "mimo-v2.5"
+
+# OPTIONAL whole key — the data layer's ONE embedding identity (ingest-time and
+# query-time embeddings share it). Verified against the live `company-context`
+# collection: 768-dim records stamped `embedding_model: embeddinggemma:latest`
+# (cosine 0.898 on a same-text re-embed; nomic-embed-text-v2-moe scores 0.028 —
+# a different model). The model is already pulled on the compose ollama.
+# NOTE: conf.example's example spelling names `embeddinggemma-2`; the collection
+# wins — it was ingested with `embeddinggemma` (768-dim), not `-2`.
+embeddings:
+  provider: ollama
+  model: embeddinggemma
