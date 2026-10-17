@@ -3,8 +3,8 @@
  * including the anti-coalescing identity pin), its one adapted tool's
  * converted schema, and the two scripted runtime behaviors the prompt's
  * two-armed contract predicts — the WITH-analyses two-stage run (domain task →
- * redactor task → aggregate → file written, path in the answer) and the
- * EMPTY-handoff refusal (zero `write_report` calls, limitation declared).
+ * redactor task → aggregate → file written, the WEB link in the answer) and
+ * the EMPTY-handoff refusal (zero `write_report` calls, limitation declared).
  *
  * The console spy wraps BOTH scripted runs: real-tool channel silence is not
  * held by repl.test.ts (that suite runs a FAKE runtime), so this is the pin
@@ -13,6 +13,11 @@
  * The harness seams are the card's: explicit `reportWriter` responder and
  * temp `reportsDir` overrides here; the 12 pre-existing call sites in
  * agent-runtime + skills-wiring stay untouched on their defaults below.
+ *
+ * The scripted redactor follows the T2 contract (agent-output-01): the tool
+ * result is the structured pair `{path, web}` stringified by ToolNode, and
+ * the answer carries the `web` value — the root-relative `/reports/<name>`
+ * link — never the filesystem path.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -59,6 +64,17 @@ function twoStage(finalText: string): (messages: BaseMessage[]) => ScriptedTurn 
 		// Second tool result = the redactor's confirmation or its refusal: relay it.
 		return { text: `${finalText}|${typeof last?.content === "string" ? last.content : ""}` };
 	};
+}
+
+/**
+ * The tool-result turn's answer script, per the T2 contract: the redactor
+ * reads the structured pair ToolNode stringified and answers with the `web`
+ * value as the markdown link — the shape the report-writer prompt now
+ * governs, never the filesystem path.
+ */
+function reportLinkReply(toolContent: unknown): string {
+	const result = JSON.parse(typeof toolContent === "string" ? toolContent : "{}") as { web?: string };
+	return `Reporte listo: [Reporte Ejecutivo Octubre](${result.web ?? ""})`;
 }
 
 afterEach(() => {
@@ -131,7 +147,7 @@ describe("the redactor spec", () => {
 });
 
 describe("the redactor runtime — the two-armed scripted behavior", () => {
-	test("the two-stage run: domain task → redactor task → verbatim file → path in the answer", async () => {
+	test("the two-stage run: domain task → redactor task → verbatim file → the web link in the answer", async () => {
 		const h = await agentRtHarness({
 			orchestrator: twoStage("REPORTE LISTO"),
 			subagents: (): ScriptedTurn => "ANALISIS: ingresos de octubre al alza (+12%).",
@@ -152,7 +168,7 @@ describe("the redactor runtime — the two-armed scripted behavior", () => {
 						],
 					};
 				}
-				return { text: `Reporte guardado en ${typeof last?.content === "string" ? last.content : ""}` };
+				return { text: reportLinkReply(last.content) };
 			},
 		});
 
@@ -180,13 +196,17 @@ describe("the redactor runtime — the two-armed scripted behavior", () => {
 		// The file: ONE .md inside the DEFAULTED temp reports dir, bytes verbatim.
 		const files = readdirSync(h.reportsDir).filter((name) => name.endsWith(".md"));
 		expect(files).toHaveLength(1);
-		const written = readFileSync(join(h.reportsDir, files[0] as string), "utf-8");
+		const writtenName = files[0] as string;
+		const written = readFileSync(join(h.reportsDir, writtenName), "utf-8");
 		expect(written).toContain("# Reporte Ejecutivo — Octubre");
 
-		// The path reaches the user in the orchestrator's answer — the reply the
-		// redactor composed cites the tool result's absolute path.
-		const expectedPathPrefix = join(h.reportsDir, "ejecutivo-");
-		expect(answer).toContain(expectedPathPrefix);
+		// T2 (agent-output-01): the answer carries the WEB link the tool composed
+		// (`/reports/<name>`, the allocated name) — and the filesystem path does
+		// NOT leak into the user-facing text.
+		expect(answer).toContain(`](/reports/${writtenName})`);
+		expect(answer).toContain("/reports/");
+		const expectedFilesystemPath = join(h.reportsDir, writtenName);
+		expect(answer).not.toContain(expectedFilesystemPath);
 	});
 
 	test("the empty hand-off: NO write_report call, and the reply declares the limitation", async () => {
@@ -226,7 +246,7 @@ describe("the redactor's skills — the wired disclosure (tracked tree, read-onl
 						toolCalls: [{ name: "write_report", args: { title: "t", reportClass: "ejecutivo", content: "x" }, id: "w" }],
 					};
 				}
-				return { text: `guardado en ${typeof last?.content === "string" ? last.content : ""}` };
+				return { text: reportLinkReply(last.content) };
 			},
 			skills: TRACKED_SKILLS,
 		});

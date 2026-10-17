@@ -31,10 +31,18 @@
  * card's static suffix list, open-ended) resolves to a concrete artifact —
  * it serves or answers an honest JSON 404 (a stale hashed asset fails
  * loudly; a script loading HTML would be the dishonest fallback). A
- * path-shaped GET (no extension at all: `/`, `/reports/<name>`) falls back
- * to `index.html` — which resolves under the SAME rule, so an interrupted
- * shell answers the SAME remedy JSON 404 as a missing dir, never an
- * empty-body 404, never a thrown read.
+ * path-shaped GET (no extension at all: `/`) falls back to `index.html` —
+ * which resolves under the SAME rule, so an interrupted shell answers the
+ * SAME remedy JSON 404 as a missing dir, never an empty-body 404, never a
+ * thrown read.
+ *
+ * **The `/reports` subtree is the SPA shell, BEFORE the extension lock**
+ * (agent-output-01 T2): report deep links are CLIENT routes whose name
+ * includes `.md`, so `/reports/<name>.md` — hit by a hard reload or a pasted
+ * URL — rides the same `serveShell` answer as the fallback instead of the
+ * stale-asset 404 the extension lock would give it. The branch reads
+ * nothing (it is the shell); the report FILE itself is served only through
+ * the bearer-gated `/api/reports/:name`.
  *
  * **MIME + cache are explicit and deterministic**: this module's own MIME
  * table (Bun's `Bun.file` type sniffing is NOT consulted — an explicit
@@ -102,6 +110,20 @@ function notFound(c: Context, name: string): Response {
 /** The missing-build 404: the same dialect, the remedy line as the body. */
 function buildMissing(c: Context): Response {
 	return c.json({ error: MISSING_BUILD_REMEDY }, 404);
+}
+
+/**
+ * The SPA shell answer, shared by the `/reports` subtree and the path-shaped
+ * fallback: served, or the missing-build remedy — the SAME contain + real-file
+ * rule as any asset (a dir-present/index-missing build answers the remedy,
+ * never an empty body, never a throw).
+ */
+function serveShell(c: Context, buildDir: string): Response {
+	const shell = resolve(buildDir, INDEX_FILE);
+	if (contained(buildDir, shell) && isFile(shell)) {
+		return serveFile(c, buildDir, shell, INDEX_MIME);
+	}
+	return buildMissing(c);
 }
 
 /** `existsSync` + a real file (a directory or a vanished entry is not servable), never a 500. */
@@ -172,6 +194,21 @@ export function registerStaticRoutes(app: Hono, deps: StaticRouteDeps): void {
 			return notFound(c, path);
 		}
 
+		// The `/reports` SUBTREE is the SPA shell (agent-output-01 T2), ordered
+		// BEFORE the decode/contain + extension lock: a report deep link is a
+		// CLIENT route whose name includes `.md` (the file itself is only ever
+		// served through the bearer-gated `/api/reports/:name`), so a hard
+		// reload or pasted `/reports/x.md` must land the app — the extension
+		// lock would wrongly answer the honest stale-asset 404. The branch
+		// READS NOTHING (it is the shell), so traversal-shaped decodings under
+		// it never touch the filesystem; a malformed name lands the app too,
+		// where the full-report view's own per-name error state handles it
+		// honestly. The shell answer rides serveShell: served, or the missing-
+		// build remedy in BOTH missing-build states, exactly as the fallback.
+		if (path === "/reports" || path.startsWith("/reports/")) {
+			return serveShell(c, buildDir);
+		}
+
 		// Missing build (the fresh-clone / pre-`bun run build` state): every
 		// static GET answers the remedy — containment first, no reads.
 		if (!existsSync(buildDir)) {
@@ -220,13 +257,10 @@ export function registerStaticRoutes(app: Hono, deps: StaticRouteDeps): void {
 			return serveFile(c, buildDir, target, STATIC_MIME_TYPES[extension] ?? OCTET_STREAM);
 		}
 
-		// Path-shaped: the SPA fallback. The shell resolves under the SAME
-		// contain + real-file rule as any asset — a dir-present/index-missing
-		// build answers the remedy, never an empty body, never a throw.
-		const shell = resolve(buildDir, INDEX_FILE);
-		if (contained(buildDir, shell) && isFile(shell)) {
-			return serveFile(c, buildDir, shell, INDEX_MIME);
-		}
-		return buildMissing(c);
+		// Path-shaped: the SPA fallback — the same serveShell answer the
+		// `/reports` subtree rides. The shell resolves under the SAME contain +
+		// real-file rule as any asset — a dir-present/index-missing build
+		// answers the remedy, never an empty body, never a throw.
+		return serveShell(c, buildDir);
 	});
 }

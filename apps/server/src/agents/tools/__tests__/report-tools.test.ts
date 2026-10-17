@@ -9,6 +9,11 @@
  * sit ON the composition (every hostile title resolves to one flat file
  * inside the injected dir), and the composition's own containment assert is
  * the guard a composition regression must trip.
+ *
+ * The return is the T2 structured pair (agent-output-01): `{path, web}` — the
+ * operator path stays absolute, and `web` is the root-relative reference
+ * composed from the ALLOCATED name (collision suffixes included), asserted
+ * beside the name pins below.
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -54,8 +59,25 @@ function writePlot(plotsDir: string, id: string): void {
 	writeFileSync(join(plotsDir, plotFileName(id)), `<svg data-id="${id}"/>`, "utf-8");
 }
 
-/** The error one write left behind, or null when it resolved. */
-type WriteOutcome = { path: string } | { error: Error };
+/** The error one write left behind, or the structured write pair when it resolved. */
+type WriteOutcome = { path: string; web: string } | { error: Error };
+
+/** The successful write pair — for cases scripted to succeed; a mis-scripted case fails the test. */
+function written(result: WriteOutcome): { path: string; web: string } {
+	if ("path" in result) return result;
+	throw new Error(`expected a write, got an error: ${result.error.message}`);
+}
+
+/** Narrow an outcome to its written path — for cases scripted to succeed; a mis-scripted case fails the test. */
+function pathOf(result: WriteOutcome): string {
+	return written(result).path;
+}
+
+/** Narrow an outcome to its error — for cases scripted to fail; a mis-scripted case fails the test. */
+function errorOf(result: { path: string; web: string } | { error: Error }): Error {
+	if ("error" in result) return result.error;
+	throw new Error(`expected an error, got a write: ${result.path}`);
+}
 
 async function outcome(
 	reportsDir: string,
@@ -66,22 +88,11 @@ async function outcome(
 	// reports dir itself — absent plots never consult it, so nothing is read.
 	const tools = makeReportTools(reportsDir, { now: opts.now ?? fixedNow, plotsDir: opts.plotsDir ?? reportsDir });
 	try {
-		return { path: await tools.writeReport.invoke(payload) };
+		const result = await tools.writeReport.invoke(payload);
+		return { path: result.path, web: result.web };
 	} catch (error) {
 		return { error: error as Error };
 	}
-}
-
-/** Narrow an outcome to its written path — for cases scripted to succeed; a mis-scripted case fails the test. */
-function pathOf(result: { path: string } | { error: Error }): string {
-	if ("path" in result) return result.path;
-	throw new Error(`expected a write, got an error: ${result.error.message}`);
-}
-
-/** Narrow an outcome to its error — for cases scripted to fail; a mis-scripted case fails the test. */
-function errorOf(result: { path: string } | { error: Error }): Error {
-	if ("error" in result) return result.error;
-	throw new Error(`expected an error, got a write: ${result.path}`);
 }
 
 describe("write_report — the input schema (.strict())", () => {
@@ -145,21 +156,28 @@ describe("write_report — the construction guards", () => {
 });
 
 describe("write_report — the composed filename", () => {
-	test("the name is `{class}-{slug}-{UTC}.md`, from the injected clock, exactly", async () => {
+	test("the name is `{class}-{slug}-{UTC}.md`, from the injected clock, exactly — and `web` cites the ALLOCATED name", async () => {
 		const reportsDir = freshDir();
-		const path = pathOf(
+		const result = written(
 			await outcome(reportsDir, {
 				title: "Análisis de Ventas Q4!!!",
 				reportClass: "ejecutivo",
 				content: "x",
 			}),
 		);
+		const path = result.path;
 
 		expect(path).toBe(join(reportsDir, `ejecutivo-analisis-de-ventas-q4-${FIXED_STAMP}.md`));
-		// Absolute (the returned path IS the answer), real, and inside the dir.
+		// Absolute (operator-side truth), real, and inside the dir.
 		expect(resolve(path)).toBe(path);
 		expect(existsSync(path)).toBe(true);
 		expect(dirname(path)).toBe(resolve(reportsDir));
+		// T2 (agent-output-01): the web reference is TOOL-COMPOSED from the
+		// allocated name — root-relative, extension included, never the
+		// filesystem prefix, never an LLM-parsed path.
+		expect(result.web).toBe(`/reports/ejecutivo-analisis-de-ventas-q4-${FIXED_STAMP}.md`);
+		expect(result.web.startsWith("/reports/")).toBe(true);
+		expect(result.web).not.toContain(reportsDir);
 	});
 
 	test("hostile titles resolve to ONE flat file inside the reports dir — no traversal by construction", async () => {
@@ -215,16 +233,20 @@ describe("write_report — the write policy", () => {
 		expect(readFileSync(path, "utf-8")).toBe(content);
 	});
 
-	test("a same-instant collision never overwrites — the slug gains `-2` before the extension", async () => {
+	test("a same-instant collision never overwrites — the slug gains `-2` before the extension, `web` tracks the suffix", async () => {
 		// Timestamped names make this reachable only under deliberate repetition:
 		// the injected clock is what makes it reachable deterministically HERE.
 		const reportsDir = freshDir();
-		const first = pathOf(await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "uno" }));
-		const second = pathOf(await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "dos" }));
+		const first = written(await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "uno" }));
+		const second = written(await outcome(reportsDir, { title: "t", reportClass: "ejecutivo", content: "dos" }));
 
-		expect(second).toBe(first.replace(/\.md$/, "-2.md"));
-		expect(readFileSync(first, "utf-8")).toBe("uno");
-		expect(readFileSync(second, "utf-8")).toBe("dos");
+		expect(second.path).toBe(first.path.replace(/\.md$/, "-2.md"));
+		// The web reference follows the ALLOCATED (suffixed) name — the -2 case
+		// is exactly why it is composed after allocation, never from the input.
+		expect(second.web).toBe(first.web.replace(/\.md$/, "-2.md"));
+		expect(second.web).toBe(`/reports/${basename(second.path)}`);
+		expect(readFileSync(first.path, "utf-8")).toBe("uno");
+		expect(readFileSync(second.path, "utf-8")).toBe("dos");
 	});
 
 	test("the dir is created on demand by the write — the resolver touched nothing", async () => {

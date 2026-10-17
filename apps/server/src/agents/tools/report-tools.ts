@@ -36,14 +36,26 @@
  * them, and no report file is composed. Absent or empty `plots` writes the
  * content byte-for-byte exactly as always — no section, no trailing newline.
  *
- * **The tool prints nothing.** Its return value IS the absolute path; the
- * orchestrator relays it as its answer. No `console.*` anywhere in this
- * module — channel use would bypass the runtime's one-output contract
- * (`ask()` → the orchestrator's plain text).
+ * **The tool prints nothing.** Its return is a STRUCTURED PAIR (`{path, web}`,
+ * agent-output-01 T2): `path` is the absolute file (operator-side truth), and
+ * `web` is the root-relative `/reports/<name>` reference composed tool-side
+ * from the ALLOCATED name — the user-facing value, never an LLM-parsed
+ * filesystem path. Driven through deepagents, ToolNode stringifies the pair;
+ * the report-writer prompt tells the model which field is the answer. No
+ * `console.*` anywhere in this module — channel use would bypass the runtime's
+ * one-output contract (`ask()` → the orchestrator's plain text).
  */
 
+/** What `write_report` resolves to: the operator path and the composed web reference. */
+export interface ReportWriteResult {
+	/** The absolute file path that was written — operator logs, not user prose. */
+	path: string;
+	/** The root-relative reference the web client opens — `/reports/<name>`, extension included. */
+	web: string;
+}
+
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { z } from "zod";
 import { type KpiTool, parseToolInput } from "./kpi-tools";
 import { plotFileName } from "./plot-tools";
@@ -115,7 +127,7 @@ function missingPlotsError(missing: string[]): ToolSurfaceError {
 export function makeReportTools(
 	reportsDir: string,
 	opts: MakeReportToolsOptions,
-): { writeReport: KpiTool<string> } {
+): { writeReport: KpiTool<ReportWriteResult> } {
 	// Construction-time bug-catchers, per the card: both required dependencies
 	// are TS-declared only, so a runtime-absent value is a composition bug —
 	// caught HERE naming the missing key, not as a raw TypeError on first invoke.
@@ -129,9 +141,10 @@ export function makeReportTools(
 		writeReport: {
 			name: "write_report",
 			description:
-				"Escribe un reporte en Markdown como archivo .md dentro del directorio de reportes y devuelve su " +
-				"ruta absoluta. Úsalo UNA vez, con el markdown COMPLETO del reporte. Los ids de gráficos " +
-				"(de create_plot) van SOLO en el campo `plots`; la sección de gráficos la compone la herramienta.",
+				"Escribe un reporte en Markdown como archivo .md dentro del directorio de reportes y devuelve la " +
+				"referencia web del reporte (el campo `web`, formato `/reports/<nombre>`) junto a la ruta del archivo " +
+				"(el campo `path`, solo para el operador). Úsalo UNA vez, con el markdown COMPLETO del reporte. Los ids " +
+				"de gráficos (de create_plot) van SOLO en el campo `plots`; la sección de gráficos la compone la herramienta.",
 			schema: ReportInputSchema,
 			invoke: async (raw) => {
 				const input = parseToolInput(ReportInputSchema, raw);
@@ -174,7 +187,9 @@ export function makeReportTools(
 					// read-only fs) are environment text: relayed VERBATIM, no new row.
 					throw mapToolError(error);
 				}
-				return target;
+				// The structured return (T2): the web reference is composed from the
+				// ALLOCATED name (collision suffixes included), never from the input.
+				return { path: target, web: `/reports/${basename(target)}` };
 			},
 		},
 	};

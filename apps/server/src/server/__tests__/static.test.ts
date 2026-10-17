@@ -175,7 +175,7 @@ describe("the static routes against a real temp build dir", () => {
 		const build = writeBuild();
 		fixtures = baseFixtures({ staticBuildDir: build.buildDir });
 		const app = appWith(fixtures);
-		for (const path of ["/", "/reports/ventas-mensuales", "/a/deep/nested/route", "/wedge%20name"]) {
+		for (const path of ["/", "/a/deep/nested/route", "/wedge%20name"]) {
 			const res = await app.request(path);
 			expect(`${path} → ${res.status}`).toBe(`${path} → 200`);
 			expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
@@ -189,7 +189,7 @@ describe("the static routes against a real temp build dir", () => {
 		const buildDir = join(tempDir("srv-none-"), "build");
 		fixtures = baseFixtures({ staticBuildDir: buildDir });
 		const app = appWith(fixtures);
-		for (const path of ["/", "/_app/immutable/entry.9f2c1d40.js", "/favicon.ico", "/reports/x"]) {
+		for (const path of ["/", "/_app/immutable/entry.9f2c1d40.js", "/favicon.ico", "/reports/x", "/reports/x.md"]) {
 			const res = await app.request(path);
 			const body = (await res.json()) as { error?: string };
 			expect(`${path} → ${res.status}`).toBe(`${path} → 404`);
@@ -205,7 +205,7 @@ describe("the static routes against a real temp build dir", () => {
 		writeFileSync(join(root, "secret.txt"), "TOP SECRET");
 		fixtures = baseFixtures({ staticBuildDir: buildDir });
 		const app = appWith(fixtures);
-		for (const path of ["/", "/reports/x", "/weird-no-extension"]) {
+		for (const path of ["/", "/reports/x", "/reports/x.md", "/weird-no-extension"]) {
 			const res = await app.request(path);
 			const body = (await res.json()) as { error?: string };
 			expect(`${path} → ${res.status}`).toBe(`${path} → 404`);
@@ -251,6 +251,37 @@ describe("the static routes against a real temp build dir", () => {
 		const body = (await stale.json()) as { error?: string };
 		expect(stale.status).toBe(404);
 		expect(body.error?.startsWith("No file '")).toBe(true);
+	});
+
+	test("the /reports subtree is the SPA shell BEFORE the extension lock — deep links with .md land the app", async () => {
+		const build = writeBuild();
+		fixtures = baseFixtures({ staticBuildDir: build.buildDir });
+		const app = appWith(fixtures);
+		for (const path of [
+			"/reports/ejecutivo-ventas-20250101T000000Z.md", // the real deep-link shape: name includes .md
+			"/reports/reporte%20con%20espacios.md", // an encoded name too — the client route owns node /reports/[name]
+			"/reports", // the subtree root
+		]) {
+			const res = await app.request(path);
+			expect(`${path} → ${res.status}`).toBe(`${path} → 200`);
+			expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+			expect(res.headers.get("cache-control")).toBe(CACHE_REVALIDATE);
+			expect(await res.text()).toBe(INDEX_HTML);
+		}
+		// The extension lock OUTSIDE the subtree still holds — the stale hashed
+		// chunk stays the honest JSON 404, never the shell masking it.
+		const stale = await app.request("/_app/immutable/stale.b7d9e2c1.js");
+		expect(stale.status).toBe(404);
+		const body = (await stale.json()) as { error?: string };
+		expect(body.error?.startsWith("No file '")).toBe(true);
+		expect(body.error !== MISSING_BUILD_REMEDY).toBe(true);
+		// The `/api` decline is unaffected: the report asset stays behind the
+		// bearer gate (the file is ONLY ever served there) and unmatched paths
+		// keep the files.ts dialect.
+		expect((await app.request("/api/reports/ejecutivo-ventas-20250101T000000Z.md")).status).toBe(401);
+		const declined = await app.request("/api/unknown", { headers: AUTH });
+		expect(declined.status).toBe(404);
+		expect(((await declined.json()) as { error: string }).error).toBe("No file '/api/unknown'.");
 	});
 
 	test("the traversal matrix: .., percent-encoded, deep, null byte, absolute — 404-before-read, canary never touched", async () => {

@@ -115,6 +115,27 @@ describe("the tracked prompt files", () => {
 		expect(subagent).not.toContain("`plot:");
 	});
 
+	/**
+	 * T2 (agent-output-01): the report WORDING cites the tool's `web` value,
+	 * emitted as a markdown link — the absolute-path phrasing is the behavior
+	 * T2 removed, so neither template may teach it again.
+	 */
+	test("the report delivery wording cites the tool's web link — no template teaches a filesystem path", () => {
+		const reportWriter = reportWriterPrompt();
+		// The redactor confirms the report and emits the TOOL-COMPOSED web value.
+		expect(reportWriter).toContain(
+			'valor `web` que la herramienta devolvió como enlace markdown — `[«título»](/reports/<nombre>)`',
+		);
+		expect(reportWriter).toContain("NUNCA una ruta del sistema de archivos");
+		// The removed contract's phrasing is banned at the prompt level.
+		expect(reportWriter).not.toContain("su ruta absoluta");
+
+		const orchestrator = orchestratorPrompt([comercial, finanzas, logistica]);
+		// The orchestrator relays the report's web link verbatim, not a .md path.
+		expect(orchestrator).toContain("a short summary plus the report's web link verbatim");
+		expect(orchestrator).not.toContain("the .md path");
+	});
+
 	test("an empty domain's digest is the to-be-generated line, chosen in code", () => {
 		expect(EMPTY_KPI_DIGEST).toBe("KPIs are being generated for this domain; run list_kpis to check.");
 

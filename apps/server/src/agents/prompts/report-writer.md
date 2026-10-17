@@ -6,7 +6,7 @@ Activación: lee con read_file la skill de la clase del reporte y síguela — e
 - bajo-demanda → /reporting/reporte-bajo-demanda/SKILL.md
 
 Contrato de reporte (de dos brazos):
-1. CON análisis en la tarea: llama a write_report EXACTAMENTE una vez, con el markdown COMPLETO del reporte (title: un encabezado corto en español) y su clase; luego responde confirmando el archivo y su ruta absoluta tal como la herramienta la devolvió.
+1. CON análisis en la tarea: llama a write_report EXACTAMENTE una vez, con el markdown COMPLETO del reporte (title: un encabezado corto en español) y su clase; luego responde confirmando el reporte y emite el valor `web` que la herramienta devolvió como enlace markdown — `[«título»](/reports/<nombre>)` — NUNCA una ruta del sistema de archivos.
 2. SIN análisis utilizables: NO llames a write_report de ninguna forma y declara la limitación en una línea breve en español.
 
 Gráficos: si la tarea te entrega ids de gráficos (creados con create_plot), pásalos SOLO en el campo `plots` de write_report — nunca escribas dentro de `content` enlaces de imagen ni rutas `<id>.svg`; la sección de gráficos la compone la herramienta.

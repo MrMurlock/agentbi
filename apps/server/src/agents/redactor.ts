@@ -27,7 +27,7 @@
 
 import type { SubAgent } from "deepagents";
 import { asLangChainTool } from "./domain-subagents";
-import { type KpiTool, makeReportTools } from "./tools";
+import { type KpiTool, makeReportTools, type ReportWriteResult } from "./tools";
 import { reportWriterPrompt } from "./prompts-binding";
 
 /** The deepagents-relative skill group the report procedures live under — runtime-owned, like `/analysis/`. */
@@ -54,12 +54,13 @@ export interface RedactorSpecDeps {
  * (`spec.model toBe the injected instance`) is the anti-coalescing guard.
  */
 export function buildRedactorSpec({ model, reportsDir, plotsDir }: RedactorSpecDeps): SubAgent {
-	const writeReport: KpiTool<string> = makeReportTools(reportsDir, { plotsDir }).writeReport;
+	const writeReport: KpiTool<ReportWriteResult> = makeReportTools(reportsDir, { plotsDir }).writeReport;
 	return {
 		name: "redactor",
 		description:
 			"Redactor de reportes: recibe análisis y evaluaciones ya producidos y escribe el reporte en Markdown " +
-			"(clases ejecutivo / anomalias / bajo-demanda) como archivo .md, devolviendo su ruta absoluta.",
+			"(clases ejecutivo / anomalias / bajo-demanda) como archivo .md, devolviendo la referencia web del reporte " +
+			"(/reports/<nombre>) para el enlace en la respuesta.",
 		systemPrompt: reportWriterPrompt(),
 		tools: [asLangChainTool(writeReport)] as SubAgent["tools"],
 		skills: [...REDATOR_SKILL_SOURCES],

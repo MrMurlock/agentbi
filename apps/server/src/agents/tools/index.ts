@@ -38,7 +38,14 @@ export {
 	type PlotRowsGetter,
 	makePlotTools,
 } from "./plot-tools";
-export { makeReportTools, type MakeReportToolsOptions, REPORT_CLASSES, type ReportInput, ReportInputSchema } from "./report-tools";
+export {
+	makeReportTools,
+	type MakeReportToolsOptions,
+	type ReportWriteResult,
+	REPORT_CLASSES,
+	type ReportInput,
+	ReportInputSchema,
+} from "./report-tools";
 export {
 	type DescribeDatabaseInput,
 	DescribeDatabaseInputSchema,

@@ -78,6 +78,19 @@ describe("renderMarkdown · the link renderer override (DOM-free href parity, fo
 		expect(out).toContain("ancla</a>");
 	});
 
+	test("a report's web link (agent-output-01 T2) renders a real root-relative anchor — in-app navigation", () => {
+		// The shape `write_report` composes and the redactor relays:
+		// `[«título»](/reports/<name>)`, the name including `.md`. safeHref
+		// lets root-relative paths through, so the answer's report reference
+		// is a navigable `<a>` (client route /reports/[name]), not inert text.
+		const NAME = "ejecutivo-ventas-20250101T000000Z.md";
+		const out = renderMarkdown(`Respuesta: [Reporte Ejecutivo Ventas](/reports/${NAME})`, resolve);
+		expect(out).toContain(`<a href="/reports/${NAME}"`);
+		expect(out).toContain("Reporte Ejecutivo Ventas</a>");
+		// Not swallowed by the plot pipeline or the HTML override: one anchor, escaped label.
+		expect(out).not.toContain("plot:");
+	});
+
 	test("the md-link inertness composes with the existing raw-HTML case: scheme payloads cannot leak through either shape", () => {
 		const out = renderMarkdown(
 			'[texto](javascript:alert(2)) y <a href="javascript:void(0)">crudo</a>',
