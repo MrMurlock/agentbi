@@ -44,8 +44,8 @@ export interface SseDeps {
 	heartbeatTimeoutMs?: number;
 }
 
-/** The deliverable of this slice: the seam's `sendPrompt` face (slice 4 binds it). */
-export type SseApi = Pick<AgentBIApi, "sendPrompt">;
+/** The deliverable of this slice: the run STREAM faces (`sendPrompt` + `runEvents`). */
+export type SseApi = Pick<AgentBIApi, "sendPrompt" | "runEvents">;
 
 interface StreamOptions {
 	heartbeatTimeoutMs: number;
@@ -60,6 +60,8 @@ const RUN_EVENT_TYPES: ReadonlySet<string> = new Set([
 	"subagent.end",
 	"run.done",
 	"run.failed",
+	"run.slow",
+	"run.resumed",
 ]);
 
 function isTerminal(type: string): boolean {
@@ -137,10 +139,19 @@ async function* runEventStream(
 			if (typeof type !== "string" || !RUN_EVENT_TYPES.has(type)) {
 				return; // unknown `type` values are skipped, never guessed into shape
 			}
+			const envelope = parsed as RunEvent;
+			// The standard `id:` field is the resume cursor the reattach path
+			// reads; the server stamps it from the SAME envelope field, so a
+			// disagreement here is a broken dialect, not noise.
+			const cursor = Number(event.id);
+			if (event.id !== "" && Number.isFinite(cursor) && envelope.seq !== cursor) {
+				failure = new Error("El flujo envió una trama cuyo cursor `id` no coincide con la secuencia del evento.");
+				return;
+			}
 			if (isTerminal(type)) {
 				terminalQueued = true;
 			}
-			queue.push(parsed as RunEvent);
+			queue.push(envelope);
 		},
 		onError: (error) => {
 			// The wire dialect itself broke (unknown SSE field / invalid retry) —
@@ -202,6 +213,21 @@ export function createSseApi(deps: SseDeps): SseApi {
 			}
 			// The generator does not execute until consumed: resolving at headers,
 			// exactly the seam contract.
+			return runEventStream(body, { heartbeatTimeoutMs });
+		},
+
+		async runEvents(id: string, runId: string, since: number): Promise<AsyncIterable<RunEvent>> {
+			// The reattach stream — the SAME parser and liveness clock as the
+			// POST stream; cursor/runId mismatch 409 (and any other non-ok
+			// status) rejects here, through the wrapper, before this resolves.
+			const response = await deps.http.request(
+				`sessions/${encodeURIComponent(id)}/run/events?runId=${encodeURIComponent(runId)}&since=${since}`,
+				{ method: "GET" },
+			);
+			const body = response.body;
+			if (body === null) {
+				throw new Error("La respuesta no trae un cuerpo de flujo para los eventos.");
+			}
 			return runEventStream(body, { heartbeatTimeoutMs });
 		},
 	};

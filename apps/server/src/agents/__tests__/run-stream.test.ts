@@ -35,13 +35,22 @@ import { MemoryVectorStore } from "data-integration";
 import { agentRtHarness, type ScriptedTurn } from "./scripted";
 import type { AgentRuntime } from "../agent-runtime";
 import { lastAiText, runEventStream } from "../run-stream";
-import type { RunEvent } from "../run-events";
+import type { RunEvent, RunEventDraft } from "../run-events";
 
-/** Drain one whole series (the eager projection pump keeps running for a dropped consumer; a full drain never wedges). */
-async function collect(stream: AsyncIterable<RunEvent>): Promise<RunEvent[]> {
+/**
+ * Drain one whole series (the eager projection pump keeps running for a
+ * dropped consumer; a full drain never wedges). The events are now
+ * identity-less DRAFTS — the seq-stamp migration moved the stamper to the
+ * server registry — so the stamps the series assertions need are re-created
+ * HERE, test-side, exactly once per collect: 1-based strictly increasing in
+ * arrival order. The registry side owns the real one (run-registry.test).
+ */
+async function collect(stream: AsyncIterable<RunEventDraft>, threadId: string): Promise<RunEvent[]> {
 	const events: RunEvent[] = [];
-	for await (const event of stream) {
-		events.push(event);
+	let seq = 0;
+	for await (const draft of stream) {
+		seq += 1;
+		events.push({ ...draft, runId: "test-run", threadId, seq } as RunEvent);
 	}
 	return events;
 }
@@ -150,7 +159,7 @@ describe("streamRun — the ordered series (scenario 1)", () => {
 			subagents: subagentAnswers("Los ingresos subieron."),
 		});
 
-		const events = await collect(streaming(h.runtime)("¿Cómo va el negocio?", "thread-s1"));
+		const events = await collect(streaming(h.runtime)("¿Cómo va el negocio?", "thread-s1"), "thread-s1");
 
 		const { terminal } = assertSeriesShape(events, "thread-s1");
 		expect(terminal.type).toBe("run.done");
@@ -171,7 +180,7 @@ describe("streamRun — subagent and tool emitter attribution (scenario 2)", () 
 			},
 		});
 
-		const events = await collect(streaming(h.runtime)("¿Qué KPIs hay?", "t-attribution"));
+		const events = await collect(streaming(h.runtime)("¿Qué KPIs hay?", "t-attribution"), "t-attribution");
 
 		const { terminal } = assertSeriesShape(events, "t-attribution");
 		expect(terminal.type).toBe("run.done");
@@ -227,7 +236,7 @@ describe("streamRun — subagent and tool emitter attribution (scenario 2)", () 
 			subagents: subagentAnswers("S."),
 		});
 
-		const events = await collect(streaming(h.runtime)("¿Cómo va el negocio?", "t-parallel"));
+		const events = await collect(streaming(h.runtime)("¿Cómo va el negocio?", "t-parallel"), "t-parallel");
 
 		const { terminal } = assertSeriesShape(events, "t-parallel");
 		expect(terminal.type).toBe("run.done");
@@ -256,7 +265,7 @@ describe("streamRun — subagent and tool emitter attribution (scenario 2)", () 
 			subagents: subagentAnswers("unused"),
 		});
 
-		const events = await collect(streaming(h.runtime)("¿Cómo está el sistema?", "t-rootonly"));
+		const events = await collect(streaming(h.runtime)("¿Cómo está el sistema?", "t-rootonly"), "t-rootonly");
 
 		const { terminal } = assertSeriesShape(events, "t-rootonly");
 		expect(terminal.type).toBe("run.done");
@@ -281,7 +290,7 @@ describe("ask — the stream's one-answer contract (scenario 5)", () => {
 		const streamed = await agentRtHarness(scripts);
 		const asked = await agentRtHarness(scripts);
 
-		const events = await collect(streaming(streamed.runtime)("¿Cómo va el negocio?", "t-ask"));
+		const events = await collect(streaming(streamed.runtime)("¿Cómo va el negocio?", "t-ask"), "t-ask");
 
 		const { terminal } = assertSeriesShape(events, "t-ask");
 		const viaStream = (terminal as { answer: string }).answer;
@@ -313,16 +322,16 @@ describe("streamRun — thread continuity through the v3 call (scenario 7)", () 
 			subagents: subagentAnswers("S."),
 		});
 
-		const first = await collect(streaming(h.runtime)("what is the revenue?", "thread-A"));
+		const first = await collect(streaming(h.runtime)("what is the revenue?", "thread-A"), "thread-A");
 		expect((first[first.length - 1] as { answer: string }).answer).toBe("REPLIED: S.");
 
-		const second = await collect(streaming(h.runtime)("what is the revenue? continue", "thread-A"));
+		const second = await collect(streaming(h.runtime)("what is the revenue? continue", "thread-A"), "thread-A");
 		const resumed = (second[second.length - 1] as { answer: string }).answer;
 		const priorTurns = Number(/RESUMED over (\d+) prior/.exec(resumed)?.[1]);
 		expect(Number.isNaN(priorTurns)).toBe(false);
 		expect(priorTurns).toBeGreaterThanOrEqual(2);
 
-		const fresh = await collect(streaming(h.runtime)("what is the revenue? continue", "thread-B"));
+		const fresh = await collect(streaming(h.runtime)("what is the revenue? continue", "thread-B"), "thread-B");
 		expect((fresh[fresh.length - 1] as { answer: string }).answer).toBe("RESUMED over 0 prior ai turn(s)");
 	});
 });
@@ -340,7 +349,7 @@ describe("the removed delta feature — pinned at its seam", () => {
 				subagents: subagentAnswers("unused"),
 			});
 
-			const events = await collect(streaming(h.runtime)("¿Cómo fue el periodo?", "t-nodelta"));
+			const events = await collect(streaming(h.runtime)("¿Cómo fue el periodo?", "t-nodelta"), "t-nodelta");
 
 			const { terminal } = assertSeriesShape(events, "t-nodelta");
 			expect(terminal.type).toBe("run.done");
@@ -360,7 +369,7 @@ describe("run.failed — the failure lane is the second terminal", () => {
 			subagents: subagentAnswers("unused"),
 		});
 
-		const events = await collect(streaming(h.runtime)("pregunta", "t-fail"));
+		const events = await collect(streaming(h.runtime)("pregunta", "t-fail"), "t-fail");
 
 		const { terminal } = assertSeriesShape(events, "t-fail");
 		expect(terminal.type).toBe("run.failed");
@@ -402,7 +411,7 @@ describe("run.failed — the tool lane's error never escapes the envelope", () =
 					},
 				});
 
-				const events = await collect(streaming(h.runtime)("pregunta", "t-toolexit"));
+				const events = await collect(streaming(h.runtime)("pregunta", "t-toolexit"), "t-toolexit");
 
 				const { terminal } = assertSeriesShape(events, "t-toolexit");
 				// Updates-mode tradeoff, stated honestly: a tool throw REJECTS the
@@ -472,7 +481,7 @@ describe("the context-error shield — search_company_context fails NON-lethally
 					vector: new MemoryVectorStore(),
 				});
 
-				const events = await collect(streaming(h.runtime)("¿Qué dice la política de crédito?", "t-shield"));
+				const events = await collect(streaming(h.runtime)("¿Qué dice la política de crédito?", "t-shield"), "t-shield");
 
 				const { terminal } = assertSeriesShape(events, "t-shield");
 				// THE pin: the run continues to a NORMAL terminal — no run.failed.
@@ -528,7 +537,7 @@ describe("run.failed — a failed stream OPEN stays inside the envelope", () => 
 			stream: (): Promise<never> => Promise.reject(new Error("o grafo não abriu")),
 		} as unknown as DeepAgent;
 
-		const events = await collect(runEventStream(broken, "pregunta", "t-openfail"));
+		const events = await collect(runEventStream(broken, "pregunta", "t-openfail"), "t-openfail");
 
 		const { terminal } = assertSeriesShape(events, "t-openfail");
 		expect(events.map((event) => event.type)).toEqual(["run.start", "run.failed"]);
@@ -557,7 +566,7 @@ describe("channel silence", () => {
 			jest.spyOn(console, channel).mockImplementation(() => undefined);
 		}
 
-		const events = await collect(streaming(h.runtime)("pregunta", "t-silence"));
+		const events = await collect(streaming(h.runtime)("pregunta", "t-silence"), "t-silence");
 		const answer = await h.runtime.ask("pregunta", "t-silence");
 		expect(answer).toBe("F|cited: S.");
 		expect(events.length).toBeGreaterThan(0);

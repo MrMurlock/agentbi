@@ -56,7 +56,29 @@ export type RunEvent =
 	| { type: "subagent.start"; runId: string; seq: number; threadId: string; name: string }
 	| { type: "subagent.end"; runId: string; seq: number; threadId: string; name: string; status: "ok" | "error" }
 	| { type: "run.done"; runId: string; seq: number; threadId: string; answer: string }
-	| { type: "run.failed"; runId: string; seq: number; threadId: string; error: string };
+	| { type: "run.failed"; runId: string; seq: number; threadId: string; error: string }
+	/** [pointer · run-events.ts run.slow/run.resumed] The watchdog's NON-terminal notice pair. */
+	| { type: "run.slow"; runId: string; seq: number; threadId: string }
+	| { type: "run.resumed"; runId: string; seq: number; threadId: string };
+
+/**
+ * The run's decoupled status, as the state endpoint answers it
+ * [pointer · apps/server/src/server/routes/runs-state.ts]. `slow` is
+ * NON-terminal (an alive-but-idling run, never an error); a 404 (no run
+ * record — never started, or the server restarted) rejects the read like
+ * every other per-id miss.
+ */
+export interface RunState {
+	status: "running" | "slow" | "done" | "failed";
+	runId: string;
+	/** ISO instant the run started. */
+	startedAt: string;
+	/** ISO instant of the last progress arrival (chunk, frame or terminal). */
+	lastProgressAt: string;
+	/** The registry's last stamped seq — the resync cursor. */
+	lastSeq: number;
+	error?: string;
+}
 
 /**
  * Raised by `getPlotAsset` for an id NOTHING serves — the 404 in the phase-2
@@ -152,6 +174,14 @@ export interface ReportSummary {
  *   title side effect the server does before the stream starts
  *   (apps/server/src/server/routes/runs.ts:151-158) happens by the time the
  *   promise resolves: any later `listSessions()` returns the titled row.
+ *   An ACTIVE-run session is refused with 409 (the new guard) — the state
+ *   layer reads that HTTP status as "reattach instead".
+ * - `runState(id)` — the run's decoupled status face (`RunState`); rejects
+ *   404 when no run record exists for the session.
+ * - `runEvents(id, runId, since)` — the REATTACH stream: an SSE GET that
+ *   replays every buffered frame with `seq > since` (SSE `id:` cursor
+ *   frames) and continues live; an unknown runId (cursor mismatch) is
+ *   refused with 409. Never starts a run.
  */
 export interface AgentBIApi {
 	listSessions(): Promise<SessionSummary[]>;
@@ -161,4 +191,6 @@ export interface AgentBIApi {
 	getReport(name: string): Promise<string>;
 	getPlotAsset(id: string): Promise<string>;
 	sendPrompt(id: string, prompt: string): Promise<AsyncIterable<RunEvent>>;
+	runState(id: string): Promise<RunState>;
+	runEvents(id: string, runId: string, since: number): Promise<AsyncIterable<RunEvent>>;
 }

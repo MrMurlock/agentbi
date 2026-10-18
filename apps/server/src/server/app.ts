@@ -27,26 +27,36 @@
 
 import { Hono } from "hono";
 import { bearerAuth } from "hono/bearer-auth";
-import type { RunEvent } from "../agents/run-events";
 import type { SessionStore } from "../persistence/session-store";
 import type { ThreadMessage } from "../persistence/thread-peek";
+import type { RunProgressHook } from "../agents/run-stream";
+import type { RunEventDraft } from "../agents/run-events";
 import type { TitleModel } from "./sessions/titling";
+import { createRunRegistry, type RunRegistry } from "./run-registry";
 import { registerFileRoutes } from "./routes/files";
 import { registerRunRoutes } from "./routes/runs";
+import { registerRunStateRoutes } from "./routes/runs-state";
 import { registerSessionRoutes } from "./routes/sessions";
 import { registerStaticRoutes } from "./routes/static";
 
 /**
  * The one face of card 2's runtime the server consumes. `streamRun` stays
  * optional here — the type card 2 published — and `narrowRunSource` below is
- * what makes the run route's use of it a construction-time fact.
+ * what makes the run route's use of it a construction-time fact. The series
+ * are identity-less drafts: the run REGISTRY stamps runId/threadId/seq at
+ * its enqueue point (run-visibility card, the ONE stamper), so the stream
+ * face carries the drafts plus the progress-hook parameter verbatim.
  */
 export interface RunEventSource {
-	streamRun?(prompt: string, threadId?: string): AsyncIterable<RunEvent>;
+	streamRun?(prompt: string, threadId?: string, onProgress?: RunProgressHook): AsyncIterable<RunEventDraft>;
 }
 
-/** The REQUIRED stream face the run route holds after `narrowRunSource`. */
-export type RunStream = (prompt: string, threadId: string) => AsyncIterable<RunEvent>;
+/** The REQUIRED stream face the run registry holds after `narrowRunSource`. */
+export type RunStream = (
+	prompt: string,
+	threadId: string,
+	onProgress?: RunProgressHook,
+) => AsyncIterable<RunEventDraft>;
 
 /**
  * Narrow the optional face into the required one, or fail naming the gap — the
@@ -78,8 +88,24 @@ export interface ServerDeps {
 	plotsDir: string;
 	/** The single bearer token. Read by `apiTokenFrom` at composition, never inlined here. */
 	token: string;
+	/**
+	 * The run registry (run-visibility card). OPTIONAL only so the
+	 * stream-light compositions (files/static/sessions suites) owe nothing:
+	 * absent → `buildApp` builds the default one over the narrowed runtime
+	 * face, touching `deps.sessions` on terminal. `main.ts` composes it
+	 * itself (with the watchdog and the conf's `run.slowTimeoutSec`) and
+	 * passes it in so `startServer` can stop BOTH timers.
+	 */
+	registry?: RunRegistry;
 	/** The titling model (conf `llm.subagents`), one instance reused per session. */
 	titleModel: TitleModel;
+	/**
+	 * The run-visibility watchdog (`run-watchdog.ts`) — composed by main.ts
+	 * with the registry and the conf's `stallTimeout`; OPTIONAL so the API-only
+	 * compositions (suites) owe neither timers nor slow detection. `startServer`
+	 * clears its interval in `stop()`.
+	 */
+	watchdog?: { stop(): void };
 	/**
 	 * The heartbeat gap in milliseconds. Deliberate test plumbing: the production
 	 * route takes the module default (`runs.ts`), and a suite injects a small gap
@@ -120,12 +146,24 @@ export function buildApp(deps: ServerDeps): Hono {
 	const app = new Hono();
 	app.use("/api/*", bearerAuth({ token: deps.token }));
 	registerSessionRoutes(app, { sessions: deps.sessions, readThreadMessages: deps.readThreadMessages });
+	// The registry: composed by main.ts (with the watchdog), or the default
+	// one over the narrowed runtime face — the narrowing stays EAGER (the
+	// composition-time bug-catch naming a missing streamRun), the touch face
+	// is `deps.sessions`' row write, cut from the route pump (the card's
+	// terminal-bookkeeping ownership).
+	const source = narrowRunSource(deps.runtime);
+	const registry = deps.registry
+		?? createRunRegistry({
+			produce: (threadId, prompt, onProgress) => source(prompt, threadId, onProgress),
+			touch: (sessionId, answer) => deps.sessions.touch(sessionId, answer),
+		});
 	registerRunRoutes(app, {
-		source: narrowRunSource(deps.runtime),
+		registry,
 		sessions: deps.sessions,
 		titleModel: deps.titleModel,
 		heartbeatMs: deps.heartbeatMs,
 	});
+	registerRunStateRoutes(app, { registry });
 	registerFileRoutes(app, { reportsDir: deps.reportsDir, plotsDir: deps.plotsDir });
 	// Static LAST, and only when the built SPA was composed in: the wildcard
 	// fallback sits behind every concrete `/api` route (precedence pinned by

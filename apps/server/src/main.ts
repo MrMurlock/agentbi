@@ -57,6 +57,9 @@ import { oneShotQuestion, runRepl } from "./agents/repl";
 import { stdIo } from "./agents/stdio";
 import { openPersistence } from "./persistence";
 import { apiTokenFrom, entryMode, startServer } from "./server/serve";
+import { narrowRunSource } from "./server/app";
+import { createRunRegistry } from "./server/run-registry";
+import { createRunWatchdog } from "./server/run-watchdog";
 
 const entryModeNow = entryMode(process.argv);
 // The typed entry decision: server mode's token is READ HERE — the FIRST
@@ -158,6 +161,22 @@ if (entry.mode === "cli") {
 	// The SERVER branch (the default). stdout stays clean: `startServer` writes
 	// its listen line to stderr, like every boot line, and SSE frames are the
 	// only thing stdout may carry in a piped future.
+	//
+	// The run-visibility composition (that card): the run REGISTRY (one active
+	// run per session, the seq stamper, ring-buffered consumers) over the
+	// runtime's narrowed stream face — its terminal bookkeeping owns the
+	// session row's `touch` — and the watchdog over the conf's opt-in
+	// `run.slowTimeoutSec` (default 300 s), both live refs the graceful stop
+	// clears (serving.stop clears them beside server.stop(true)).
+	const streamSource = narrowRunSource(runtime);
+	const runRegistry = createRunRegistry({
+		produce: (threadId, prompt, onProgress) => streamSource(prompt, threadId, onProgress),
+		touch: (sessionId, answer) => persistence.sessions.touch(sessionId, answer),
+	});
+	const runWatchdog = createRunWatchdog({
+		registry: runRegistry,
+		slowTimeoutMs: (result.config.conf?.run?.slowTimeoutSec ?? 300) * 1000,
+	});
 	const serving = startServer({
 		runtime,
 		sessions: persistence.sessions,
@@ -172,7 +191,12 @@ if (entry.mode === "cli") {
 		token: entry.token,
 		// The titler is the SAME instance the domain subagents run on.
 		titleModel: subagentsModel,
+		registry: runRegistry,
+		watchdog: runWatchdog,
 	});
+	// The watchdog's 60 s cadence starts with the server, here (serve-level
+	// startup): a stopped server scans nothing.
+	runWatchdog.start();
 	// Graceful shutdown: stop the server (active SSE connections close — a
 	// run's answer lives in the checkpointer, not in the socket), then close
 	// the pool both persistence consumers share, then exit.

@@ -25,7 +25,7 @@
  *   mock's own scripted runs record prose turns only).
  */
 
-import { UnknownPlotError, type AgentBIApi, type RunEvent, type SessionSummary, type ThreadMessage } from "../types.js";
+import { UnknownPlotError, type AgentBIApi, type RunEvent, type RunState, type SessionSummary, type ThreadMessage } from "../types.js";
 import {
 	MOCK_PLOT_ASSETS,
 	MOCK_PLOT_IDS,
@@ -44,6 +44,8 @@ interface MockSessionRow {
 	history: ThreadMessage[];
 	/** How many asks this session already had; the ask NUMBER picks the script (1st → success, 2nd → failed, then alternating). */
 	runs: number;
+	/** The LAST run this mock played (its id + script + thread) — the state/reattach faces' memory. */
+	lastRun: { runId: string; script: MockRunScript; threadId: string } | null;
 }
 
 /** A duplicate `createSession` id is named, the way the server turns P2002 into a 409 (apps/server/src/persistence/session-store.ts). */
@@ -65,6 +67,14 @@ export class MockNotFoundError extends Error {
 		super(`No ${kind} '${id}'.`);
 		this.name = "MockNotFoundError";
 		this.id = id;
+	}
+}
+
+/** The mock's cursor mismatch: the requested runId is not this session's LAST run (the 409 face). */
+export class MockRunMismatchError extends Error {
+	constructor(runId: string) {
+		super(`Run id '${runId}' does not match this session's run.`);
+		this.name = "MockRunMismatchError";
 	}
 }
 
@@ -112,6 +122,7 @@ export function createMockApi(): AgentBIApi {
 		// Seeded rows stand for past-run state per the honesty invariant, so
 		// their NEXT ask is number 2 — the failed script — by ask number.
 		runs: 1,
+		lastRun: null,
 	}));
 
 	const row = (id: string): MockSessionRow => {
@@ -140,6 +151,7 @@ export function createMockApi(): AgentBIApi {
 				lastMessage: null,
 				history: [],
 				runs: 0,
+				lastRun: null,
 			};
 			rows.unshift(fresh);
 			return { id: fresh.id, title: fresh.title, lastMessage: fresh.lastMessage };
@@ -173,6 +185,48 @@ export function createMockApi(): AgentBIApi {
 			return svg;
 		},
 
+		async runState(id: string): Promise<RunState> {
+			const target = row(id);
+			if (target.lastRun === null) {
+				throw new MockNotFoundError("run", id);
+			}
+			// The mock's runs always PLAY to their one terminal on sendPrompt, so
+			// the state mirrors the played script's terminal (never "running").
+			const lastSeq = stampRunScript(target.lastRun.script, { runId: target.lastRun.runId, threadId: target.lastRun.threadId }).length;
+			const stamp = new Date().toISOString();
+			return {
+				status: target.lastRun.script === "failed" ? "failed" : "done",
+				runId: target.lastRun.runId,
+				startedAt: stamp,
+				lastProgressAt: stamp,
+				lastSeq,
+			};
+		},
+
+		async runEvents(id: string, runId: string, since: number): Promise<AsyncIterable<RunEvent>> {
+			const target = row(id);
+			const lastRun = target.lastRun;
+			if (lastRun === null || lastRun.runId !== runId) {
+				// A cursor from another run is the 409 face — a TYPEDE error, the
+				// same discrimination the real client's HTTP mapping answers.
+				throw new MockRunMismatchError(runId);
+			}
+			// Replay the buffered frames with seq > since, then close (the mock's
+			// runs always settle). Fresh stamps, same identity: replay bytes are
+			// THIS run's own frames.
+			const replay = stampRunScript(lastRun.script, { runId: lastRun.runId, threadId: lastRun.threadId }).filter(
+				(event) => event.seq > since,
+			);
+			return Promise.resolve({
+				[Symbol.asyncIterator]: () => ({
+					async next(): Promise<IteratorResult<RunEvent>> {
+						const event = replay.shift();
+						return event === undefined ? { done: true, value: undefined } : { done: false, value: event };
+					},
+				}),
+			});
+		},
+
 		async sendPrompt(id: string, prompt: string): Promise<AsyncIterable<RunEvent>> {
 			const target = row(id);
 			// Titling BEFORE the stream exists: the row is titled by the time this
@@ -185,6 +239,8 @@ export function createMockApi(): AgentBIApi {
 			const script = scriptFor(target.runs + 1);
 			target.runs += 1;
 			const runId = `mock-run-${target.runs}-${target.id.slice(0, 8)}`;
+			// The run's memory — the state/reattach faces' read-back source.
+			target.lastRun = { runId, script, threadId: target.id };
 			const events = stampRunScript(script, { runId, threadId: target.id });
 			return Promise.resolve({
 				[Symbol.asyncIterator]: () => ({

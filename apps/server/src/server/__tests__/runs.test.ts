@@ -18,6 +18,7 @@ import type { RunEvent } from "../../agents/run-events";
 import type { RunEventSource, ServerDeps } from "../app";
 import { buildApp } from "../app";
 import { pumpRunEvents, type SseTarget } from "../routes/runs";
+import type { RunBufferEntry } from "../run-registry";
 import { memorySessionStore } from "./memory-session-store";
 
 const TOKEN = "test-token";
@@ -178,7 +179,7 @@ describe("pumpRunEvents — the stream mechanics over a fake target", () => {
 	test("heartbeats ride the RAW write while the run idles (scenario 3, offline)", async () => {
 		const target = fakeTarget();
 		const { events } = idleRun();
-		void pumpRunEvents({ target, events, touch: async () => undefined, heartbeatMs: 10 });
+		void pumpRunEvents({ target, attachment: { replay: [], live: events }, heartbeatMs: 10 });
 		await sleep(45);
 		expect(target.pings()).toBeGreaterThanOrEqual(3);
 	});
@@ -186,7 +187,7 @@ describe("pumpRunEvents — the stream mechanics over a fake target", () => {
 	test("the abort clears the heartbeat (no ping ever arrives afterward) and nothing is written post-drop", async () => {
 		const target = fakeTarget();
 		const { events } = idleRun();
-		void pumpRunEvents({ target, events, touch: async () => undefined, heartbeatMs: 10 });
+		void pumpRunEvents({ target, attachment: { replay: [], live: events }, heartbeatMs: 10 });
 		await sleep(45); // ⏳ at least one heartbeat gap has fully elapsed
 		const pingsAtDrop = target.pings();
 		expect(pingsAtDrop).toBeGreaterThanOrEqual(2);
@@ -201,11 +202,10 @@ describe("pumpRunEvents — the stream mechanics over a fake target", () => {
 		const target = fakeTarget();
 		await pumpRunEvents({
 			target,
-			events: runOf([
+			attachment: { replay: [], live: runOf([
 				["run.start", {}],
 				["run.done", { answer: "listo" }],
-			]),
-			touch: async () => undefined,
+			]) },
 			heartbeatMs: 10,
 		});
 		// The loop is over — frames in order, terminal last.
@@ -216,43 +216,54 @@ describe("pumpRunEvents — the stream mechanics over a fake target", () => {
 		expect(target.pings()).toBe(pingsAtEnd);
 	});
 
-	test("run.done → touch(answer) BEFORE close; a throwing touch still closes (log-free swallow)", async () => {
-		const target = fakeTarget();
-		const touched: string[] = [];
-		await pumpRunEvents({
-			target,
-			events: runOf([
-				["run.start", {}],
-				["run.done", { answer: "la respuesta" }],
-			]),
-			touch: async (answer: string): Promise<void> => {
-				touched.push(answer);
-				throw new Error("persistence went away mid-touch");
-			},
-			heartbeatMs: 1000,
-		});
-		expect(touched).toEqual(["la respuesta"]);
-		// The terminal frame was WRITTEN (before the touch) and the pump closed
-		// cleanly despite the touch failure.
-		expect(target.frames.map((frame) => frame.event)).toEqual(["run.start", "run.done"]);
-	});
-
 	test("run.failed → one terminal frame, no touch, then close", async () => {
 		const target = fakeTarget();
-		let touches = 0;
 		await pumpRunEvents({
 			target,
-			events: runOf([
+			attachment: { replay: [], live: runOf([
 				["run.start", {}],
 				["run.failed", { error: "boom" }],
-			]),
-			touch: async (): Promise<void> => {
-				touches += 1;
-			},
+			]) },
 			heartbeatMs: 1000,
 		});
 		expect(target.frames.map((frame) => frame.event)).toEqual(["run.start", "run.failed"]);
-		expect(touches).toBe(0);
+	});
+
+	test("the heartbeat is REINSTALLED across the replay→live handoff: pings span the SLOW replay phase AND the SLOW live phase at ONE interval's rate", async () => {
+		const target = fakeTarget();
+		// A SLOW replay: each writeSSE takes ~25 ms — the replay phase itself
+		// outlasts several heartbeat gaps, exactly the wedge window the card
+		// names (a missed or double interval across the handoff).
+		const slowWriteTarget: SseTarget = {
+			...target,
+			writeSSE: async (message: { event: string; data: string; id?: string }): Promise<unknown> => {
+				await sleep(25);
+				return target.writeSSE(message);
+			},
+		};
+		const replayEntry = (type: string, seq: number, rest: Record<string, unknown>): RunBufferEntry => {
+			const [event] = stampedEvents("run-1", "t", [[type, rest]]);
+			return { seq, type, serialized: JSON.stringify(event) };
+		};
+		const replay: RunBufferEntry[] = [
+			replayEntry("run.start", 1, {}),
+			replayEntry("tool.start", 2, { callId: "c1", name: "get_kpi", emitter: "root" }),
+			replayEntry("tool.end", 3, { callId: "c1", emitter: "root", status: "ok" }),
+		];
+		// The live phase then IDLES forever (the protected shape).
+		const { events } = idleRun();
+		void pumpRunEvents({ target: slowWriteTarget, attachment: { replay, live: events }, heartbeatMs: 5 });
+		await sleep(40); // ⏳ mid-replay (3 × 25 ms)
+		// Phase 1: the interval was alive THROUGH the whole replay phase.
+		const duringReplay = target.pings();
+		expect(duringReplay).toBeGreaterThanOrEqual(4);
+		await sleep(110); // ⏳ well into the live phase
+		// Phase 2: the handoff reinstalled a FRESH interval — pings resumed.
+		const duringLive = target.pings();
+		expect(duringLive).toBeGreaterThan(duringReplay + 4);
+		// ONE interval's rate: ~150 ms at 5 ms ≈ ≤ 40 pings; a doubled tail
+		// (the missed-clear wedge) would exceed it.
+		expect(duringLive).toBeLessThanOrEqual(40);
 	});
 
 	test("breaking on a queue-shaped iterator never wedges: the late terminal is silently dropped", async () => {
@@ -278,7 +289,7 @@ describe("pumpRunEvents — the stream mechanics over a fake target", () => {
 				},
 			}),
 		};
-		const pump = pumpRunEvents({ target, events, touch: async () => undefined, heartbeatMs: 1000 });
+		const pump = pumpRunEvents({ target, attachment: { replay: [], live: events }, heartbeatMs: 1000 });
 		await sleep(10); // run.start consumed + written
 		expect(target.frames.map((frame) => frame.event)).toEqual(["run.start"]);
 		target.abort();
@@ -339,7 +350,7 @@ describe("the SSE run route (offline, fake runtime)", () => {
 		expect(calls).toEqual([{ prompt: "cuantos pedidos", threadId: "thread-1" }]);
 	});
 
-	test("run.done → the ROUTE touches with the ANSWER; a failed run touches nothing and still closes", async () => {
+	test("run.done → the terminal OWNER (the REGISTRY driver) touches with the ANSWER; a failed run touches nothing and still closes", async () => {
 		// Done run: the lastMessage is the answer, never the prompt.
 		const sessions = memorySessionStore();
 		await sessions.create("thread-1");
@@ -412,6 +423,68 @@ describe("the SSE run route (offline, fake runtime)", () => {
 		expect(atPing).toBeLessThan(atDone);
 	});
 
+	test("a second POST on an ACTIVE run → 409 with the active runId; the graph ran ONCE (the new guard)", async () => {
+		const sessions = memorySessionStore();
+		await sessions.create("thread-9");
+		let release: () => void = () => undefined;
+		const gate = new Promise<void>((resolveGate) => {
+			release = resolveGate;
+		});
+		const runtime: RunEventSource = {
+			streamRun: async function* (): AsyncGenerator<RunEvent> {
+				yield stampedEvents("run-1", "thread-9", [["run.start", {}]])[0] as RunEvent;
+				await gate;
+				yield stampedEvents("run-1", "thread-9", [["run.done", { answer: "x" }]])[0] as RunEvent;
+			},
+		};
+		const app = makeRunApp(runtime, sessions);
+		const first = await app.request("/api/sessions/thread-9/runs", runRequest("una"));
+		expect(first.status).toBe(200);
+		const second = await app.request("/api/sessions/thread-9/runs", runRequest("otra"));
+		expect(second.status).toBe(409);
+		const body = (await second.json()) as { error: string; runId: string };
+		expect(body.error).toContain("run executing");
+		expect(typeof body.runId).toBe("string"); // the ACTIVE run's id — the reattach cursor source
+		release();
+	});
+
+	test("the 409 guard is an ATOMIC claim: two near-simultaneous POSTs start the graph ONCE; the loser eats 409", async () => {
+		// The registry's `start` rejects (typed) on an unsettled record, so the
+		// check-then-act window the route's awaited titling opens cannot start
+		// a second graph run: both POSTs pass the pre-check, one claims start
+		// synchronously, the loser maps the typed rejection to the 409 face.
+		const sessions = memorySessionStore();
+		await sessions.create("thread-10");
+		let release: () => void = () => undefined;
+		const gate = new Promise<void>((resolveGate) => {
+			release = resolveGate;
+		});
+		const runtime = scriptedRuntime((): AsyncIterable<RunEvent> =>
+			(async function* (): AsyncGenerator<RunEvent> {
+				yield stampedEvents("run-1", "thread-10", [["run.start", {}]])[0] as RunEvent;
+				// The gated gap: the winning run stays unsettled across the race.
+				await gate;
+				yield stampedEvents("run-1", "thread-10", [["run.done", { answer: "una sola vez" }]])[0] as RunEvent;
+			})(),
+		);
+		const app = makeRunApp(runtime.runtime, sessions);
+		const first = app.request("/api/sessions/thread-10/runs", runRequest("una"));
+		// The second POST races in WITHOUT the first having finished — the
+		// claimed window spans the awaited sessions.get + titling of both.
+		const second = app.request("/api/sessions/thread-10/runs", runRequest("otra"));
+		await sleep(10);
+		release();
+		const settled = await Promise.all([first, second]);
+		const statuses = [settled[0]?.status, settled[1]?.status].sort();
+		expect(statuses).toEqual([200, 409]);
+		const loser = settled[0]?.status === 409 ? settled[0] : settled[1];
+		const body = (await (loser as Response).json()) as { error: string; runId: string };
+		expect(body.error).toContain("run executing");
+		expect(typeof body.runId).toBe("string");
+		// The pin the old test only CLAIMED: the graph ran exactly once.
+		expect(runtime.calls).toHaveLength(1);
+	});
+
 	test("unknown session → 404 BEFORE streaming; the runtime is never asked", async () => {
 		const { runtime, calls } = scriptedRuntime(() => scriptedGenerator(async () => []));
 		const app = makeRunApp(runtime);
@@ -473,10 +546,11 @@ describe("the SSE run route (offline, fake runtime)", () => {
 		release();
 		await sleep(20);
 		// The run was NEVER aborted (card 2: no AbortSignal exists) — its events
-		// arrived server-side; only the socket went away. The row was NOT
-		// touched (the drop is not the answer's delivery), and the generator
-		// unwound — the pump did not wedge.
+		// arrived server-side; only the socket went away. The terminal landed in
+		// the registry regardless, and the DRIVER's terminal bookkeeping touched
+		// the row with the ANSWER — once, zero consumers included (the pushed
+		// run-visibility ownership: touch is the driver's, not the pump's).
 		expect(unwound).toBe(true);
-		expect((await sessions.get("thread-1"))?.lastMessage ?? null).toBe(null);
+		expect((await sessions.get("thread-1"))?.lastMessage ?? null).toBe("la respuesta de fondo");
 	});
 });

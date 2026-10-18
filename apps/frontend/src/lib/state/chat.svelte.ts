@@ -33,11 +33,30 @@
  */
 
 import { api } from "../api/index.js";
-import type { AgentBIApi, RunEvent, SessionSummary, ThreadMessage, ThreadToolCall } from "../api/types.js";
+import { isHttpFailure } from "../api/http.js";
+import type { AgentBIApi, RunEvent, RunState, SessionSummary, ThreadMessage, ThreadToolCall } from "../api/types.js";
 import { auth, type AuthState } from "./auth.svelte.js";
 import { plotCache } from "./plot-cache.svelte.js";
 
 export type ChatTurnStatus = "complete" | "streaming" | "failed";
+
+/**
+ * The status pill's state machine (run-visibility card, slice 4): the
+ * run-side lifecycle decoupled from the SSE connection. Display strings live
+ * HERE (frontend-owned, the card's pin — "Esta tardando mas de lo esperado"
+ * among them); whether any component renders them is the view's call.
+ */
+export type RunStatusPill = "idle" | "working" | "reconnecting" | "slow" | "completed" | "failed";
+
+/** The pill's ONE display source — the exact wide string the story states lives in the frontend. */
+export const RUN_STATUS_PILL_LABELS: Record<RunStatusPill, string> = {
+	idle: "",
+	working: "Trabajando",
+	reconnecting: "Reconectando…",
+	slow: "Esta tardando mas de lo esperado",
+	completed: "Completado",
+	failed: "Falló",
+};
 
 /**
  * One activity row's resolved state. `interrupted` exists ONLY for the
@@ -74,6 +93,12 @@ export interface ToolActivityRow {
 	output: string | null;
 	/** True when `output` is pretty-printed JSON (an object/array value) and renders in the `<pre>` block. */
 	outputJson: boolean;
+	/**
+	 * The frame's arrival clock (epoch ms at the event's read) — the time
+	 * deltas' data source (+Ns per row, total on group headers). Undefined on
+	 * synthesized history rows: those arrived long ago and show none.
+	 */
+	at?: number;
 }
 
 /**
@@ -88,6 +113,8 @@ export interface SubagentActivityRow {
 	key: number;
 	name: string;
 	status: ActivityStatus;
+	/** The frame's arrival clock (see ToolActivityRow.at). */
+	at?: number;
 }
 
 /** One per-event activity row of the in-flight turn, in strict arrival order. */
@@ -144,6 +171,14 @@ export interface ChatStateView {
 	 * surfacing lives entirely inside this module.
 	 */
 	readonly selectError: string | null;
+	/**
+	 * The status pill's state (run-visibility card): working while a run is
+	 * streaming, reconnecting during the reconnect loop's attempts, slow while
+	 * the run's state endpoint holds `slow` (or a run.slow frame was seen),
+	 * completed/failed on the terminal, idle when nothing ran. Display
+	 * strings: `RUN_STATUS_PILL_LABELS` above.
+	 */
+	readonly runStatus: RunStatusPill;
 }
 
 /** The actions the shell and the views call. */
@@ -166,6 +201,18 @@ export interface ChatStateActions {
 }
 
 export type ChatState = ChatStateView & ChatStateActions;
+
+/** The reconnect loop's injectable pacing — the production constants below are the defaults. */
+export interface ChatStateOptions {
+	reconnect?: {
+		/** The first wait before reattaching (ms). */
+		firstMs?: number;
+		/** The exponential cap (ms). */
+		maxMs?: number;
+		/** The attempt budget; 0 = a single shot (stream death is final). */
+		attempts?: number;
+	};
+}
 
 /**
  * The tool row's output preview. An object/array value renders pretty-printed
@@ -193,6 +240,15 @@ const userTurn = (content: string): ChatTurn => ({
 	activity: [],
 	status: "complete",
 });
+
+/**
+ * The reconnect loop's delay: the browser's OWN timer, not a node
+ * `timers/promises` import — that module externalizes to an empty stub in the
+ * production build, so the first backoff wait would throw in a real browser.
+ */
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 const streamingTurn = (): ChatTurn => ({
 	role: "ai",
@@ -290,18 +346,21 @@ function applyRunEvent(turn: ChatTurn, event: RunEvent, nextSubagentKey: () => n
 				input: event.input === undefined ? null : JSON.stringify(event.input),
 				output: null,
 				outputJson: false,
+				at: Date.now(),
 			});
 			break;
 		case "tool.end": {
 			// Resolved IN PLACE by `callId` — no duplicate row, no name guessing.
 			// The output rides as the truncated preview the activity surface
 			// renders (pretty-printed for objects/arrays); nothing is invented
-			// or fetched.
+			// or fetched. The row's arrival clock moves to THIS frame's read —
+			// the delta data is each row's latest observed frame.
 			const row = turn.activity.find(
 				(candidate): candidate is ToolActivityRow => candidate.kind === "tool" && candidate.key === event.callId,
 			);
 			if (row !== undefined) {
 				row.status = event.status;
+				row.at = Date.now();
 				if (event.output === undefined) {
 					row.output = null;
 					row.outputJson = false;
@@ -321,6 +380,7 @@ function applyRunEvent(turn: ChatTurn, event: RunEvent, nextSubagentKey: () => n
 				key: nextSubagentKey(),
 				name: event.name,
 				status: "running",
+				at: Date.now(),
 			});
 			break;
 		case "subagent.end": {
@@ -331,6 +391,7 @@ function applyRunEvent(turn: ChatTurn, event: RunEvent, nextSubagentKey: () => n
 			);
 			if (row !== undefined) {
 				row.status = event.status;
+				row.at = Date.now();
 			}
 			break;
 		}
@@ -353,10 +414,33 @@ function applyRunEvent(turn: ChatTurn, event: RunEvent, nextSubagentKey: () => n
 }
 
 /**
+ * The give-up cleanup ONE shape every failed follow path shares (the
+ * never-stuck-streaming pin): the turn takes the failed state with an honest
+ * line, and every still-`running` activity row resolves to `interrupted` —
+ * result unknown, never "falló la herramienta". The pill side stays the
+ * caller's (a dead reconnect loop says `failed`; a select-side single shot
+ * clears to `idle` — the follow never began).
+ */
+function abandonStreamingTurn(turn: ChatTurn, message: string): void {
+	turn.status = "failed";
+	turn.error = message;
+	for (const row of turn.activity) {
+		if (row.status === "running") {
+			row.status = "interrupted";
+		}
+	}
+}
+
+/**
  * The factory the module map's unit tests build over a fresh mock, and the
  * views' singleton follows from.
  */
-export function createChatState(data: AgentBIApi, authState: AuthState = auth): ChatState {
+export function createChatState(data: AgentBIApi, authState: AuthState = auth, options: ChatStateOptions = {}): ChatState {
+	const reconnect = {
+		firstMs: options.reconnect?.firstMs ?? 200,
+		maxMs: options.reconnect?.maxMs ?? 4_000,
+		attempts: options.reconnect?.attempts ?? 15,
+	};
 	let sessions = $state<SessionSummary[]>([]);
 	let selectedId = $state<string | null>(null);
 	let turns = $state<ChatTurn[]>([]);
@@ -368,6 +452,8 @@ export function createChatState(data: AgentBIApi, authState: AuthState = auth): 
 	 * written ONLY inside `select`/`startNewChat`, never by a caller.
 	 */
 	let selectError = $state<string | null>(null);
+	/** The status pill's rune — see `RunStatusPill` above. */
+	let runStatus = $state<RunStatusPill>("idle");
 	let hydrated = false;
 	/** Selection races: only the latest `getThread` lands into `turns`. */
 	let selectionSeq = 0;
@@ -377,6 +463,22 @@ export function createChatState(data: AgentBIApi, authState: AuthState = auth): 
 	 * is strictly monotonic across the run's arrival order.
 	 */
 	let arrivalCounter = 0;
+
+	// ---------------------------------------------------------------- reconnect tunables.
+	// Backoff (exponential, capped) between reconnect attempts; the cap keeps
+	// a wedged-but-alive server reachable, and the run keeps executing
+	// server-side no matter what this loop does. Overrides ride the factory's
+	// `options.reconnect` (the suites dial them way down).
+	const RECONNECT_BACKOFF_FIRST_MS = reconnect.firstMs;
+	const RECONNECT_BACKOFF_MAX_MS = reconnect.maxMs;
+	const RECONNECT_MAX_ATTEMPTS = reconnect.attempts;
+
+	/**
+	 * The run this state currently follows (or null): its events' `runId` and
+	 * the last seq consumed — the REATTACH cursor pair, and the pill's remote
+	 * half.
+	 */
+	let followedRun: { runId: string; lastSeen: number } | null = null;
 
 	async function ensureSessions(): Promise<void> {
 		if (!hydrated) {
@@ -430,6 +532,18 @@ export function createChatState(data: AgentBIApi, authState: AuthState = auth): 
 			// The next successful select is the truth: the stale open-failure
 			// line goes the moment the read-back actually lands.
 			selectError = null;
+			// A pending pill from a previously followed run must not leak into a
+			// fresh selection; the state consult below reinstates it when the
+			// run still executes (and `streaming` runs are self-governed).
+			if (!streaming) {
+				runStatus = "idle";
+				followedRun = null;
+			}
+			// The run-visibility card's select scenario: after a real read-back,
+			// consult the state endpoint and reattach when a run is executing —
+			// the reload path, needing no dying stream. A follow failure is
+			// tolerance, never a second surface (the read-back already landed).
+			void followAfterSelect(id).catch(() => {});
 		} catch (error) {
 			// The state-owned select surface (fix-slice-5 review amendment).
 			// A superseded attempt stays silent — the newer selection's own
@@ -476,6 +590,228 @@ export function createChatState(data: AgentBIApi, authState: AuthState = auth): 
 		return id;
 	}
 
+	/**
+	 * The seam's state read, DEMOTED: every reconnect-loop consultation wants
+	 * `undefined` on any failure (404, transport, or a stream-less fake that
+	 * never implemented the face) — the loop's behavior decides, the message
+	 * never surfaces twice.
+	 */
+	async function consultRunState(id: string): Promise<RunState | undefined> {
+		try {
+			return await (data.runState as ((id: string) => Promise<RunState>) | undefined)?.(id);
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Reattach-read DEMOTED (undefined → try again next loop round). */
+	async function consultRunEvents(id: string, runId: string, since: number): Promise<AsyncIterable<RunEvent> | undefined> {
+		try {
+			return await (data.runEvents as ((id: string, runId: string, since: number) => Promise<AsyncIterable<RunEvent>>) | undefined)?.(
+				id,
+				runId,
+				since,
+			);
+		} catch {
+			return undefined;
+		}
+	}
+
+	/**
+	 * One run-event applied to the FOLLOWED run's cursor state — seq gap
+	 * handling (never "death", the card's pin), the pill's slow/resume lanes,
+	 * then the row-terminal application. Returns true when the event was a
+	 * terminal (the consumer loop then stops reattaching).
+	 */
+	async function trackRunEvent(id: string, turn: ChatTurn, event: RunEvent): Promise<boolean> {
+		const followed = followedRun;
+		// A run id switch mid-follow is structurally impossible while the 409
+		// guard enforces one active run per session — but the state layer
+		// simply re-follows the newest identity when one appears.
+		if (followed === null || followed.runId !== event.runId) {
+			followedRun = { runId: event.runId, lastSeen: 0 };
+		}
+		if (followedRun !== null) {
+			if (event.seq > followedRun.lastSeen + 1 && followedRun.lastSeen > 0) {
+				// GAP (a ring's drop-oldest overwrite, or a missed reconnect
+				// window): resync through the state endpoint — it confirms the run
+				// is still alive and states its authoritative lastSeq, but the
+				// ONLY unrecoverable range is what the ring dropped,
+				// [lastSeen+1 .. event.seq-1]. The cursor therefore lands at
+				// event.seq-1 (skipping ONLY that dropped range): everything from
+				// the gap frame on — live continuation or a later reattach's
+				// replay tail [event.seq .. lastSeq] — is still consumable, and
+				// inflating lastSeen to state.lastSeq-1 would UNDER-CONSUME the
+				// recoverable tail the opposite way. Tolerated consult failures
+				// just mean the frame itself governs.
+				await consultRunState(id);
+				followedRun.lastSeen = event.seq - 1;
+			}
+			if (event.seq <= (followedRun?.lastSeen ?? 0)) {
+				// A duplicate (replay/lap overlap) is already applied — skipped,
+				// never double-rendered.
+				return false;
+			}
+			followedRun.lastSeen = event.seq;
+		}
+		// The watchdog lanes' pill sides — non-terminal, no activity rows.
+		if (event.type === "run.slow") {
+			runStatus = "slow";
+			return false;
+		}
+		if (event.type === "run.resumed") {
+			runStatus = "working";
+			return false;
+		}
+		applyRunEvent(turn, event, () => ++arrivalCounter);
+		if (event.type === "run.done") {
+			runStatus = "completed";
+			return true;
+		}
+		if (event.type === "run.failed") {
+			runStatus = "failed";
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Follow ONE run to its terminal from one initial stream, with the
+	 * reconnect loop: any stream death (EOF-without-terminal throws, the
+	 * heartbeat clock rejects, transport drops) → consult the state endpoint,
+	 * fail over to its terminal answer when the run already ended, reattach
+	 * with backoff otherwise. Never aborts the run; never wedges.
+	 */
+	async function followRun(
+		id: string,
+		turn: ChatTurn,
+		stream: AsyncIterable<RunEvent> | undefined,
+		/** The death already suffered BEFORE the loop (a dying POST promises no stream). */
+		death: unknown = undefined,
+	): Promise<void> {
+		let backoff = RECONNECT_BACKOFF_FIRST_MS;
+		for (let attempt = 0; attempt <= RECONNECT_MAX_ATTEMPTS; attempt += 1) {
+			let sawTerminal = false;
+			try {
+				// stream === undefined → the POST itself died in transport: no
+				// events were seen, the state consult below governs this round.
+				for await (const event of stream ?? []) {
+					sawTerminal = await trackRunEvent(id, turn, event);
+					if (sawTerminal) {
+						break;
+					}
+				}
+			} catch (error) {
+				death = error;
+			}
+
+			if (sawTerminal) {
+				return;
+			}
+			if (!turns.includes(turn)) {
+				// The turn was superseded by a newer selection/send — the
+				// followed run's outcome no longer renders here.
+				runStatus = "idle";
+				return;
+			}
+			runStatus = "reconnecting";
+			const state = await consultRunState(id);
+			if (state !== undefined) {
+				if (state.status === "done") {
+					// The durable-truth failsafe: the answer lives in the
+					// checkpointer-backed thread, so the read-back finalizes the turn.
+					await refreshTurnFromHistory(id, turn);
+					runStatus = "completed";
+					return;
+				}
+				if (state.status === "failed") {
+					turn.status = "failed";
+					turn.error = state.error ?? "El run terminó en error.";
+					runStatus = "failed";
+					return;
+				}
+				// running | slow: reattach from the last consumed seq (a fresh
+				// cursor when this follow never saw an event — the replay fills it).
+				const next = await consultRunEvents(id, state.runId, followedRun?.lastSeen ?? 0);
+				if (next !== undefined) {
+					stream = next;
+					continue;
+				}
+				// Reattach refused (a 409 mismatch against a newer run, the
+				// record pruned) — retry the state consult next round.
+			}
+			if (death !== undefined && attempt === RECONNECT_MAX_ATTEMPTS) {
+				// Gave up for real: the honest interrupted state, the old pin —
+				// and the death's OWN message when there was one.
+			// Gave up for real: the honest interrupted state, the old pin —
+			// and the death's OWN message when there was one.
+			abandonStreamingTurn(
+				turn,
+				death instanceof Error && death.message.length > 0
+					? death.message
+					: "El flujo se cortó y el navegador no logró reconectar.",
+			);
+			runStatus = "failed";
+			return;
+			}
+			await sleep(Math.min(backoff, RECONNECT_BACKOFF_MAX_MS));
+			backoff *= 2;
+		}
+	}
+
+	/** A run-final turn refresh: the read-back's LAST ai turn carries the answer. */
+	async function refreshTurnFromHistory(id: string, turn: ChatTurn): Promise<void> {
+		const history = await data.getThread(id);
+		if (!turns.includes(turn)) {
+			return;
+		}
+		const lastAi = [...history].reverse().find((message) => message.role === "ai");
+		if (lastAi !== undefined) {
+			turn.content = lastAi.content;
+			turn.status = "complete";
+			plotCache.prime(lastAi.content);
+		}
+	}
+
+	/**
+	 * SELECT-side reattach (the reload path's scenario): consult the state
+	 * endpoint after a thread's read-back, and when a run is executing
+	 * (`running`|`slow`) follow it — replaying the buffered tail from the
+	 * BEGINNING (the streaming turn re-derives the whole run's activity).
+	 */
+	async function followAfterSelect(id: string): Promise<void> {
+		const state = await consultRunState(id);
+		if (state === undefined || streaming) {
+			return;
+		}
+		if (state.status !== "running" && state.status !== "slow") {
+			return;
+		}
+		if (followedRun?.runId === state.runId) {
+			// Already following this very run (e.g. the select race with an
+			// in-flight send): one follower governs the pill and the rows.
+			return;
+		}
+		streaming = true;
+		runStatus = state.status === "running" ? "working" : "slow";
+		turns = [...turns, streamingTurn()];
+		const turn = turns[turns.length - 1] as ChatTurn;
+		try {
+			const stream = await consultRunEvents(id, state.runId, 0);
+			if (stream === undefined) {
+				// The reattach face never answered: the minted turn does not stay
+				// stuck at `streaming` — the shared give-up cleanup resolves its
+				// rows and the pill clears (the follow never began, so `idle`).
+				abandonStreamingTurn(turn, "La reconexión al run vivo no pudo establecerse.");
+				runStatus = "idle";
+				return;
+			}
+			await followRun(id, turn, stream);
+		} finally {
+			streaming = false;
+		}
+	}
+
 	async function send(prompt: string): Promise<void> {
 		const trimmed = prompt.trim();
 		if (trimmed.length === 0 || streaming) return;
@@ -483,18 +819,45 @@ export function createChatState(data: AgentBIApi, authState: AuthState = auth): 
 		let turn: ChatTurn | null = null;
 		try {
 			const id = selectedId ?? (await startNewChat());
+			const preSendLength = turns.length;
 			turns.push(userTurn(trimmed));
 			turns.push(streamingTurn());
 			// The LIVE reference — re-read through the rune proxy after the push:
 			// mutating a pre-push raw object would bypass the reactive copy.
 			turn = turns[turns.length - 1] ?? null;
+			runStatus = "working";
 			// The title side effect happened BEFORE the stream starts
 			// (runs.ts:151-158): the row is titled by the time this resolves, so
 			// the re-fetch from here on carries it — exactly the card scenario.
-			const run = await data.sendPrompt(id, trimmed);
+			let stream: AsyncIterable<RunEvent> | undefined;
+			/** The transport death already suffered at POST time, if any. */
+			let postDeath: unknown = undefined;
+			try {
+				stream = await data.sendPrompt(id, trimmed);
+			} catch (error) {
+				if (isHttpFailure(error) && error.status === 409) {
+					// The ACTIVE-run guard: "reattach instead" — this prompt never
+					// started (another connection's run owns the session), so the
+					// turns the send minted are dropped and the live run is followed.
+					turns = turns.slice(0, preSendLength);
+					const state = await data.runState(id);
+					runStatus = state.status === "running" ? "working" : "slow";
+					turns = [...turns, streamingTurn()];
+					turn = turns[turns.length - 1] ?? null;
+					stream = await data.runEvents(id, state.runId, 0);
+				} else {
+					// A transport death at POST time is still stream death: the run
+					// keeps executing server-side (the card's pin), so the minted
+					// turns stay and the reconnect loop's failsafe governs — the
+					// durable read-back when the run already ended, a reattach when
+					// it still runs.
+					postDeath = error;
+					stream = undefined;
+				}
+			}
 			await refreshSessions();
-			for await (const event of run) {
-				applyRunEvent(turn, event, () => ++arrivalCounter);
+			if (turn !== null) {
+				await followRun(id, turn, stream, postDeath);
 			}
 		} catch (error) {
 			// A send failure is a VISIBLE failed turn, never a silent toast: the
@@ -502,19 +865,12 @@ export function createChatState(data: AgentBIApi, authState: AuthState = auth): 
 			// finalized its own turn inside `applyRunEvent`; this branch is only
 			// a thrown `sendPrompt`/stream.)
 			if (turn !== null && turn.status === "streaming") {
-				turn.status = "failed";
-				turn.error = error instanceof Error ? error.message : String(error);
-				// Stream death, pinned honesty: this is the ONLY path that mints
-				// `interrupted`. A terminal-less stream (dropped connection) left
-				// rows claiming `running`, which a spinner renders dishonestly —
-				// every still-running row (tools AND subagents) resolves here to
-				// the result-unknown presentation (the view's copy says the
-				// stream ended, never "falló la herramienta").
-				for (const row of turn.activity) {
-					if (row.status === "running") {
-						row.status = "interrupted";
-					}
-				}
+				// Stream death, pinned honesty: the shared cleanup resolves every
+				// still-running row (tools AND subagents) to the result-unknown
+				// presentation (the view's copy says the stream ended, never
+				// "falló la herramienta").
+				abandonStreamingTurn(turn, error instanceof Error ? error.message : String(error));
+				runStatus = "failed";
 			} else {
 				throw error;
 			}
@@ -544,6 +900,9 @@ export function createChatState(data: AgentBIApi, authState: AuthState = auth): 
 		},
 		get selectError() {
 			return selectError;
+		},
+		get runStatus() {
+			return runStatus;
 		},
 		ensureSessions,
 		refreshSessions,

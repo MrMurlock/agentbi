@@ -25,6 +25,7 @@ import {
 	UnknownPlotError,
 	type AgentBIApi,
 	type ReportSummary,
+	type RunState,
 	type SessionSummary,
 	type ThreadMessage,
 } from "./types.js";
@@ -33,8 +34,8 @@ export interface RestDeps {
 	http: Http;
 }
 
-/** The deliverable of this slice: everything but `sendPrompt`. */
-export type RestApi = Omit<AgentBIApi, "sendPrompt">;
+/** The deliverable of this slice: everything but the run-stream faces. */
+export type RestApi = Omit<AgentBIApi, "sendPrompt" | "runEvents">;
 
 /**
  * The server's session row. [pointer · apps/server/src/persistence/session-store.ts] —
@@ -96,6 +97,22 @@ export function createRestApi(deps: RestDeps): RestApi {
 		async getReport(name: string): Promise<string> {
 			const response = await deps.http.request(`reports/${encodeURIComponent(name)}`);
 			return response.text();
+		},
+
+		async runState(id: string): Promise<RunState> {
+			// The state face's plain read: a 404 (no run for the session) and any
+			// other non-ok status reject through the wrapper naming the cause —
+			// the state layer's reconnect loop catches and demotes honestly.
+			const response = await deps.http.request(`sessions/${encodeURIComponent(id)}/run`);
+			const state = (await response.json()) as RunState;
+			return {
+				status: state.status,
+				runId: state.runId,
+				startedAt: state.startedAt,
+				lastProgressAt: state.lastProgressAt,
+				lastSeq: state.lastSeq,
+				...(state.error === undefined ? {} : { error: state.error }),
+			};
 		},
 
 		async getPlotAsset(id: string): Promise<string> {

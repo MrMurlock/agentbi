@@ -22,8 +22,10 @@
  * nothing here materializes an `AIMessageChunk` anymore.
  *
  * Translation of the updates-mode chunks (all hidden from callers):
- * - `run.start` opens the series, and every event carries the one `runId` +
- *   a 1-based strictly increasing `seq`, stamped at emit time.
+ * - `run.start` opens the series, and every event is yielded as an
+ *   IDENTITY-LESS draft (`RunEventDraft`) — the registry stamps `runId` +
+ *   `threadId` + `seq` at ENQUEUE (the ONE stamper); this module holds NO
+ *   counter and NO identity of its own.
  * - The chunks are `[namespace, update]` pairs for COMPLETED graph steps — an
  *   update bag keyed by node (`model_request` / `tools` / middleware-local
  *   keys) scoped to a namespace level. Only the two node keys this
@@ -96,7 +98,20 @@ import {
 } from "@langchain/core/messages";
 import type { DeepAgent } from "deepagents";
 import { logToolFailure } from "./tools/failure-log";
-import type { RunEvent, RunEventDraft } from "./run-events";
+import type { RunEventDraft } from "./run-events";
+
+/**
+ * The progress face the run pipeline hands the registry (run-visibility
+ * card): ONE tiny touch the producer calls per observed updates chunk AND
+ * per frame it yields — the bump site the record's `lastProgressAt` reads.
+ * Declared HERE (agents-layer-owned) on purpose: passing it back the other
+ * way would be a server→agents layering inversion. The producer never
+ * implies a status from it; a registry-less consumer (ask(), the suites)
+ * simply omits it.
+ */
+export interface RunProgressHook {
+	touch(): void;
+}
 
 /** The last AI turn of a finished run: the orchestrated answer, whatever the
  * graph recorded before it. */
@@ -172,12 +187,6 @@ function messagesOf(entry: unknown): BaseMessage[] {
 function nameOf(message: BaseMessage): string {
 	const name = (message as AIMessage).name;
 	return typeof name === "string" ? name : "";
-}
-
-/** What the whole stream needs to announce itself: run identity + thread. */
-interface RunLabels {
-	runId: string;
-	threadId: string;
 }
 
 /**
@@ -360,8 +369,8 @@ export async function* runEventStream(
 	agent: DeepAgent,
 	prompt: string,
 	threadId: string,
-): AsyncGenerator<RunEvent, void, unknown> {
-	const labels: RunLabels = { runId: crypto.randomUUID(), threadId };
+	progress?: RunProgressHook,
+): AsyncGenerator<RunEventDraft, void, unknown> {
 	let stream: AsyncIterable<UpdatesChunk>;
 	try {
 		stream = await (agent as unknown as UpdatesModeAgent).stream(
@@ -371,38 +380,43 @@ export async function* runEventStream(
 	} catch (error) {
 		// The open failed before the stream existed — the envelope still carries
 		// the outcome: the same failed-terminal shape, start then failed, each
-		// stamped with this run's own 1-based seq.
+		// an identity-less DRAFT (the registry stamps runId + threadId + seq at
+		// enqueue — the ONE stamper; this producer never held a counter).
 		logRunFailed(error);
-		yield { type: "run.start", runId: labels.runId, seq: 1, threadId: labels.threadId };
-		yield { type: "run.failed", runId: labels.runId, seq: 2, threadId: labels.threadId, error: failureMessage(error) };
+		yield { type: "run.start" };
+		progress?.touch();
+		yield { type: "run.failed", error: failureMessage(error) };
 		return;
 	}
 
-	let seq = 0;
-	const stamp = (draft: RunEventDraft): RunEvent => {
-		seq += 1;
-		return { ...draft, runId: labels.runId, threadId: labels.threadId, seq } as RunEvent;
-	};
 	const run: RunTranslation = {
 		emitters: new EmitterIndex(),
 		rootAi: [],
 	};
 
-	yield stamp({ type: "run.start" });
+	progress?.touch();
+	yield { type: "run.start" };
 	try {
 		for await (const [namespace, update] of stream) {
+			// Per observed chunk: progress is the chunk's arrival, before any
+			// projection of it.
+			progress?.touch();
 			if (Array.isArray(namespace) && update !== null && typeof update === "object") {
 				for (const draft of translateChunk(run, namespace, update)) {
-					yield stamp(draft);
+					// Per yielded (→ enqueued) frame: the projection's output is progress too.
+					progress?.touch();
+					yield draft;
 				}
 			}
 		}
-		yield stamp({ type: "run.done", answer: lastAiText({ messages: run.rootAi }) });
+		progress?.touch();
+		yield { type: "run.done", answer: lastAiText({ messages: run.rootAi }) };
 	} catch (error) {
 		// The run's failure lane: the iterator threw mid-run. Events already
 		// emitted keep their honest seq prefix; exactly one terminal follows.
 		logRunFailed(error);
-		yield stamp({ type: "run.failed", error: failureMessage(error) });
+		progress?.touch();
+		yield { type: "run.failed", error: failureMessage(error) };
 	}
 }
 

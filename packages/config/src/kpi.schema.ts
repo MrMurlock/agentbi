@@ -411,5 +411,18 @@ export const ConfDefinitionSchema = z.object({
 			path: z.string().min(1),
 		})
 		.optional(),
+	/**
+	 * OPTIONAL whole key — the run-visibility card's runtime knobs. `slowTimeoutSec`
+	 * is the stall window the server's run watchdog scans against (60 s cadence,
+	 * default 300 s composed by the server's caller when the section is absent):
+	 * progress silent longer than this flips the run's status to the NON-terminal
+	 * `slow`. Identity/config only — the timers, statuses and frames live in the
+	 * server's `run-registry.ts` / `run-watchdog.ts`.
+	 */
+	run: z
+		.object({
+			slowTimeoutSec: z.number().int().min(1),
+		})
+		.optional(),
 });
 export type ConfDefinition = z.infer<typeof ConfDefinitionSchema>;

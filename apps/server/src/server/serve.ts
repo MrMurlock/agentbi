@@ -28,7 +28,6 @@
 
 import { readdirSync } from "node:fs";
 import { buildApp, type ServerDeps } from "./app";
-
 const DEFAULT_PORT = 3000;
 
 /** The entry shape `main.ts` maps onto argv — REPL (`--cli`, or `--ask` inherited) or the server. */
@@ -98,9 +97,12 @@ export interface StartedServer {
 	server: Bun.Server<undefined>;
 	port: number;
 	/**
-	 * End Bun's holdings: `stop(true)` closes the ACTIVE connections too (an
-	 * SSE stream never ends on its own, and a server going away without a
-	 * heartbeat's protection would otherwise hold the process' teardown).
+	 * End Bun's holdings AND the run-visibility timers: `stop(true)` closes
+	 * the ACTIVE connections too (an SSE stream never ends on its own, and a
+	 * server going away without a heartbeat's protection would otherwise hold
+	 * the process' teardown); the watched registry's prune timer and the
+	 * watchdog's 60 s cadence are cleared beside it — the run-visibility
+	 * card's interval-clearance pin.
 	 */
 	stop(): void;
 }
@@ -143,7 +145,11 @@ export function startServer(deps: ServerDeps, env: NodeJS.ProcessEnv = process.e
 		port: server.port ?? requested,
 		stop(): void {
 			// See the interface note: active SSE connections close here; the run's
-			// answers live in the checkpointer, not in the socket.
+			// answers live in the checkpointer, not in the socket. The registry
+			// prune timer and the watchdog cadence stop beside the server —
+			// neither timer survives the graceful stop.
+			deps.watchdog?.stop();
+			deps.registry?.stop();
 			server.stop(true);
 		},
 	};

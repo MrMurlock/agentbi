@@ -73,8 +73,8 @@ import {
 import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import type { BaseLanguageModel } from "@langchain/core/language_models/base";
 import type { ConfigLoader } from "config";
-import type { RunEvent } from "./run-events";
-import { runEventStream } from "./run-stream";
+import type { RunEventDraft } from "./run-events";
+import { runEventStream, type RunProgressHook } from "./run-stream";
 import { buildDomainSubagentSpecs } from "./domain-subagents";
 import { buildRedactorSpec } from "./redactor";
 import { kpiDigest, orchestratorPrompt } from "./prompts-binding";
@@ -139,16 +139,20 @@ export interface AgentRuntime {
 	ask(prompt: string, threadId?: string): Promise<string>;
 	/**
 	 * The same run as `ask`, as ONE ordered series of typed, transport-agnostic
-	 * events: `run.start` first, then the message / reasoning / tool /
-	 * subagent activity, then exactly one terminal (`run.done` with the answer
-	 * `ask` returns, or `run.failed`). The run is eager — dropping the consumer
-	 * does not abort it — and nothing here names any transport.
+	 * events: `run.start` first, then the tool / subagent activity, then exactly
+	 * one terminal (`run.done` with the answer `ask` returns, or `run.failed`).
+	 * Series are IDENTITY-LESS drafts (`RunEventDraft`): the consuming registry
+	 * stamps `runId`/`threadId`/`seq` — the ONE stamper (`run-stream.ts`). The
+	 * optional `onProgress` hook is touched per observed updates chunk and per
+	 * yielded frame (the run-visibility card's progress face; the interface is
+	 * run-stream's own). The run is eager — dropping the consumer does not
+	 * abort it — and nothing here names any transport.
 	 *
 	 * Optional AT THE TYPE LEVEL only: the REPL suite's fake runtime is
 	 * untouchable-and-green (it asks, it never streams), while every runtime
 	 * this layer builds — the object card 4 consumes — carries the face.
 	 */
-	streamRun?(prompt: string, threadId?: string): AsyncIterable<RunEvent>;
+	streamRun?(prompt: string, threadId?: string, onProgress?: RunProgressHook): AsyncIterable<RunEventDraft>;
 	/** One row per domain, with its KPI count — the live memo, read per call. */
 	listDomains(): Promise<{ id: string; name: string; kpis: number }[]>;
 	/** The KPI digest (id — name lines), scoped or whole layer; unknown domain is a repairable throw. */
@@ -261,8 +265,11 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 	// The runtime's ask/stream face: ONE graph run either way. `streamRun`
 	// opens the non-token updates stream and translates it; `ask` CONSUMES that
 	// stream — exactly `run.done.answer` is returned, never a second invoke.
-	const streamRun = (prompt: string, threadId?: string): AsyncIterable<RunEvent> =>
-		runEventStream(agent, prompt, threadId ?? `ask-${crypto.randomUUID()}`);
+	const streamRun = (
+		prompt: string,
+		threadId?: string,
+		onProgress?: RunProgressHook,
+	): AsyncIterable<RunEventDraft> => runEventStream(agent, prompt, threadId ?? `ask-${crypto.randomUUID()}`, onProgress);
 	return {
 		async ask(prompt: string, threadId?: string): Promise<string> {
 			for await (const event of streamRun(prompt, threadId)) {

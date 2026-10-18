@@ -1146,6 +1146,28 @@ describe("conf.yaml", () => {
 		expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': plots\.path/);
 	});
 
+	it("RUN1: an optional run section (slowTimeoutSec) parses and comes back — and absence stays valid", () => {
+		// Absence first: the default for every conf in this suite — the stall
+		// window the run-visibility watchdog scans is the SERVER's composition
+		// (default 300 s), never a reader-side default.
+		expect(new ConfigLoader(stageConfRoot()).getConf()).toEqual(
+			expect.objectContaining({ domains: { count: 6 }, llm: VALID_LLM }),
+		);
+
+		// Present: read verbatim, carried by name.
+		const root = stageConfRoot();
+		writeConf(root, `domains:\n  count: 6\n${VALID_LLM_YAML}run:\n  slowTimeoutSec: 120\n`);
+		expect(new ConfigLoader(root).getConf()?.run).toEqual({ slowTimeoutSec: 120 });
+	});
+
+	it("RUN2: a non-positive, fractional or non-numeric slowTimeoutSec is rejected, naming the dotted field", () => {
+		for (const bad of ["0", "-5", "2.5", '"300"']) {
+			const root = stageConfRoot();
+			writeConf(root, `domains:\n  count: 6\n${VALID_LLM_YAML}run:\n  slowTimeoutSec: ${bad}\n`);
+			expect(() => new ConfigLoader(root).getConf()).toThrow(/Invalid conf file '.*conf\.yaml': run\.slowTimeoutSec/);
+		}
+	});
+
 	it("R1: readConf is the same reader getConf() delegates to — accept, absent and malformed", () => {
 		// Accept: the exported function reads the SAME file with the SAME result,
 		// because it is one function — `getConf()` delegates to it. Assertion is on

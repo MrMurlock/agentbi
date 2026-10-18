@@ -57,13 +57,26 @@ export type RunEvent =
 	| { type: "subagent.start"; runId: string; seq: number; threadId: string; name: string }
 	| { type: "subagent.end"; runId: string; seq: number; threadId: string; name: string; status: "ok" | "error" }
 	| { type: "run.done"; runId: string; seq: number; threadId: string; answer: string }
-	| { type: "run.failed"; runId: string; seq: number; threadId: string; error: string };
+	| { type: "run.failed"; runId: string; seq: number; threadId: string; error: string }
+	/**
+	 * The stall notice pair (run-visibility card): NON-terminal frames the
+	 * registry's watchdog stamps through the SAME enqueue point as every
+	 * other frame — one counter, no second stamp site. `run.slow` says the
+	 * run stopped making progress past its conf-tunable stall window and is
+	 * NOT an error; `run.resumed` says progress came back and the status is
+	 * `running` again. Neither is ever a terminal and the set of the
+	 * terminals stays exactly `{ run.done, run.failed }`.
+	 */
+	| { type: "run.slow"; runId: string; seq: number; threadId: string }
+	| { type: "run.resumed"; runId: string; seq: number; threadId: string };
 
 /**
  * Union-coverage helper: every member of `RunEvent` minus the identity and
- * order fields (`runId` / `threadId` / `seq`) the translator stamps at emit
- * time, distributed over the union — one picky, exhaustive construction site
- * for the drafts each translation function builds.
+ * order fields — the identity (`runId` / `threadId`) comes from the run
+ * record the REGISTRY creates and `seq` is stamped AT ENQUEUE by that same
+ * registry (the ONE stamper; the producer never saw a counter, see
+ * `run-stream.ts`). Distributed over the union — one picky, exhaustive
+ * construction site for the drafts each translation function builds.
  */
 export type RunEventDraft = RunEvent extends infer Event
 	? Event extends { seq: number }

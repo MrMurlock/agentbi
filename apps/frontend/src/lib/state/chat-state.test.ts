@@ -33,7 +33,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { createMockApi } from "../api/mock/mock-api.js";
+import { createMockApi, MockNotFoundError } from "../api/mock/mock-api.js";
 import {
 	MOCK_ANSWER_PLOT_TOKEN,
 	MOCK_DOMAIN,
@@ -84,6 +84,12 @@ function fakeApi(script: MockRunScript): { api: AgentBIApi; steps: Steps } {
 		},
 		async getPlotAsset() {
 			return "<svg/>";
+		},
+		async runState() {
+			throw new MockNotFoundError("run", "none");
+		},
+		async runEvents() {
+			throw new Error("no reattach scripted");
 		},
 		async sendPrompt(id, prompt) {
 			const row = rows.find((candidate) => candidate.id === id);
@@ -379,6 +385,12 @@ describe("chat state · stream death: the terminal-less path resolves every runn
 			async getPlotAsset() {
 				return "<svg/>";
 			},
+			async runState() {
+				throw new MockNotFoundError("run", "none");
+			},
+			async runEvents() {
+				throw new Error("no reattach scripted");
+			},
 			async sendPrompt(): Promise<AsyncIterable<RunEvent>> {
 				const alive = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 4));
 				return (async function* (): AsyncGenerator<RunEvent> {
@@ -406,7 +418,7 @@ describe("chat state · stream death: the terminal-less path resolves every runn
 	}
 
 	test("a stream that dies mid-tool-round: no row keeps claiming running, every row reads interrupted", async () => {
-		const chat = createChatState(deadStreamApi());
+		const chat = createChatState(deadStreamApi(), undefined, { reconnect: { attempts: 0 } });
 		await chat.send("la consulta que muere a mitad del run");
 
 		const aiTurn = chat.turns[chat.turns.length - 1];
@@ -475,6 +487,12 @@ describe("chat state · overlapping same-name subagent rounds: the FIFO discrimi
 			},
 			async getPlotAsset() {
 				return "<svg/>";
+			},
+			async runState() {
+				throw new MockNotFoundError("run", "none");
+			},
+			async runEvents() {
+				throw new Error("no reattach scripted");
 			},
 			async sendPrompt(): Promise<AsyncIterable<RunEvent>> {
 				// One gate per event, the same stepping contract the stamped fake
@@ -604,6 +622,12 @@ function failingCreateSessionApi(
 		},
 		async getPlotAsset() {
 			return "<svg/>";
+		},
+		async runState() {
+			throw new MockNotFoundError("run", "none");
+		},
+		async runEvents() {
+			throw new Error("no reattach scripted");
 		},
 		async sendPrompt() {
 			sendPromptCalls += 1;
@@ -1000,7 +1024,14 @@ describe("chat state · a mid-select 401 opens the dialog and is NOT double-surf
 
 describe("chat state · failed turns survive a rehydrate", () => {
 	test("the staleness sweep and a failing refresh leave the visible failed turn in place", async () => {
-		const chat = createChatState(failingApi("prompt", "la conexión con el servidor se perdió", null));
+		// The run-visibility reconnect loop now governs a POST transport death;
+		// the tiny budget keeps the repin instant (nothing recovers — no run
+		// record exists — so the budget exhausts into the same failed turn).
+		const chat = createChatState(
+			failingApi("prompt", "la conexión con el servidor se perdió", null),
+			undefined,
+			{ reconnect: { firstMs: 1, maxMs: 2, attempts: 1 } },
+		);
 		await chat.send("la consulta que muere al enviar");
 		const before = chat.turns.map((turn) => ({ role: turn.role, status: turn.status }));
 		expect(before).toEqual([

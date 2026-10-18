@@ -116,6 +116,9 @@ function stampDecor(decor: RunEventDecor, index: number, ctx: RunScriptContext):
 			return { ...envelope, ...decor };
 		case "run.failed":
 			return { ...envelope, ...decor };
+		case "run.slow":
+		case "run.resumed":
+			return { ...envelope, ...decor };
 		default: {
 			const unreachable: never = decor;
 			throw unreachable;

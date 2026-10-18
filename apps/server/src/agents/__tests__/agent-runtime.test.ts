@@ -292,9 +292,10 @@ describe("the domain subagent specs", () => {
 	 * keywords that dialect rejects for the converted tool schemas — `$schema`
 	 * (the 2020-12 header) and, per a live 400, `exclusiveMinimum`/`Max`. The
 	 * conversion targets `openapi-3.0`, which drops the header and rewrites
-	 * 2020-12-only keywords; the discriminated-union and strict shapes stay.
+	 * 2020-12-only keywords; strict shapes stay. Since the flat-tools swap the
+	 * derivation tools carry NO top-level union at all.
 	 */
-	test("the CONVERTED tool schemas carry no Gemini-rejected keyword, and keep their union + strict shape", async () => {
+	test("the CONVERTED tool schemas carry no Gemini-rejected keyword, and keep their strict shape", async () => {
 		const { specs } = await specHarness();
 		const spec = specs[0] as { tools: unknown[] };
 
@@ -302,15 +303,18 @@ describe("the domain subagent specs", () => {
 		const REJECTED = ["exclusiveMinimum", "exclusiveMaximum", "$schema", "unevaluatedProperties"];
 
 		const tools = spec.tools as { name: string; schema: unknown }[];
-		const operate = JSON.stringify(convertedSchema(tools.find((t) => t.name === "operate_reference")));
+		const filter = convertedSchema(tools.find((t) => t.name === "filter_reference")) as Record<string, unknown>;
 		for (const keyword of REJECTED) {
-			// The widest tool first...
-			expect(operate.includes(keyword)).toBe(false);
+			// The tool whose shaped field wraps a union arm...
+			expect(JSON.stringify(filter).includes(keyword)).toBe(false);
 		}
-		// ...the operating structure survives: the discriminator's union arms...
-		expect(operate.includes("anyOf") || operate.includes("oneOf")).toBe(true);
-		// ...and the strict arm shapes (a silent key-drop was S2's own failure mode).
-		expect(operate.includes('"additionalProperties":false')).toBe(true);
+		// ...the flat object shape survives: no top-level union of any spelling...
+		expect(filter.type).toBe("object");
+		expect(filter.oneOf).toBeUndefined();
+		expect(filter.anyOf).toBeUndefined();
+		expect(filter.properties).toBeDefined();
+		// ...and the strict shape (a silent key-drop was S2's own failure mode).
+		expect(JSON.stringify(filter).includes('"additionalProperties":false')).toBe(true);
 
 		// ...the whole registry, one pass over the keywords.
 		for (const tool of tools) {
