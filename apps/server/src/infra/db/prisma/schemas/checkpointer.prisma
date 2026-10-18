@@ -19,6 +19,7 @@ model checkpoint_writes {
   checkpoint_id String
   task_id       String
   idx           Int
+  task_path     String  @default("")
   channel       String
   type          String?
   blob          Bytes
