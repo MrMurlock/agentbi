@@ -37,14 +37,6 @@
 				<Bubble.Content class="max-w-full whitespace-pre-wrap">{turn.content}</Bubble.Content>
 			</Bubble.Root>
 		{:else}
-			{#if turn.reasoning}
-				<!-- Reasoning: muted, NON-collapsible, height-bounded so it cannot
-				     dominate the turn; rendered only when deltas exist and it
-				     persists into the completed turn. -->
-				<div class="max-h-44 max-w-full overflow-y-auto rounded-md bg-muted/60 px-3 py-2">
-					<p class="text-xs leading-relaxed text-muted-foreground italic whitespace-pre-wrap">{turn.reasoning}</p>
-				</div>
-			{/if}
 			{#if turn.status === "failed"}
 				<Bubble.Root variant="destructive" align="start">
 					<Bubble.Content class="max-w-full">

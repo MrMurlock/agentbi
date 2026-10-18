@@ -6,7 +6,7 @@
  * event-assembly detail.
  *
  * `RunEventFields` + `RunEvent` below are a **verbatim copy** of
- * `apps/server/src/agents/run-events.ts:19-71` (pointer, never an import — no
+ * `apps/server/src/agents/run-events.ts:26-60` (pointer, never an import — no
  * cross-app dependency). `sendPrompt` returns `Promise<AsyncIterable<RunEvent>>`
  * deliberately: the phase-2 client parses `event:`/`data:` frames into exactly
  * these objects (EventSource cannot authenticate), and the mock yields the same
@@ -14,11 +14,13 @@
  * may ever invite an `<img src>` or EventSource design.
  *
  * Supporting data shapes mirror the server's honest read-backs with pointer
- * comments; the chat-history shape is `{role, content}` ONLY — no timestamps,
- * no per-message ids (locked out of scope).
+ * comments; the chat-history shape is `{role, content}` plus the tool
+ * surface the server's messages read-back carries for it (`toolCalls` on
+ * `ai`, the tool-result fields on `tool`) — no timestamps, no per-message
+ * ids (locked out of scope).
  */
 
-/** [verbatim copy · apps/server/src/agents/run-events.ts:18-26] The fields every event carries, whatever its discrimination. */
+/** [verbatim copy · apps/server/src/agents/run-events.ts:25-33] The fields every event carries, whatever its discrimination. */
 export interface RunEventFields {
 	/** Stable id of the whole run (one `streamRun` call). */
 	runId: string;
@@ -28,27 +30,9 @@ export interface RunEventFields {
 	threadId: string;
 }
 
-/** [verbatim copy · apps/server/src/agents/run-events.ts:28-71] */
+/** [verbatim copy · apps/server/src/agents/run-events.ts:35-60] */
 export type RunEvent =
 	| { type: "run.start"; runId: string; seq: number; threadId: string }
-	| {
-			type: "message.delta";
-			runId: string;
-			seq: number;
-			threadId: string;
-			/** Groups every delta of one message lifecycle; reasoning deltas share it within a message. */
-			messageId: string;
-			text: string;
-	  }
-	| {
-			type: "reasoning.delta";
-			runId: string;
-			seq: number;
-			threadId: string;
-			/** The same message the text deltas belong to. */
-			messageId: string;
-			text: string;
-	  }
 	| {
 			type: "tool.start";
 			runId: string;
@@ -96,10 +80,32 @@ export class UnknownPlotError extends Error {
 	}
 }
 
-/** One turn of a session thread. [pointer · apps/server/src/persistence/thread-peek.ts:24-27] — the honest read-back shape, nothing more. */
+/** One AI tool call of the read-back. [pointer · the server's messages contract] */
+export interface ThreadToolCall {
+	id: string;
+	name: string;
+	args: Record<string, unknown>;
+}
+
+/**
+ * One message of a session thread's read-back. [pointer · the
+ * server's `GET /api/sessions/:id/messages` contract] — `user`/`ai` are the
+ * prose turns; `tool` is a RESULT row only (paired with the emitting `ai`
+ * turn's `toolCalls` entry by `toolCallId`), `content` capped server-side
+ * (~4000 chars). `toolCalls` rides `ai` only; the tool-result fields ride
+ * `tool` only.
+ */
 export interface ThreadMessage {
-	role: "user" | "ai";
+	role: "user" | "ai" | "tool";
 	content: string;
+	/** `ai` only: this turn's root-level tool calls, in call order. */
+	toolCalls?: ThreadToolCall[];
+	/** `tool` only: the `toolCalls[].id` this result answers. */
+	toolCallId?: string;
+	/** `tool` only: the tool's name, restated for display. */
+	toolName?: string;
+	/** `tool` only: the execution terminal the server recorded. */
+	status?: "ok" | "error";
 }
 
 /**

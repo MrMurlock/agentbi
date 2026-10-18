@@ -10,8 +10,9 @@
  * - session rows arrive as the server's SUPERSET (the 201 row also carries
  *   `createdAt`/`updatedAt`) and are reduced to the summary subset — extras
  *   are simply never copied, no strict-schema rejection anywhere;
- * - the thread read-back is reduced to literally `{role, content}` — the
- *   phase-1 read-back shape holds even if the server ever added a field;
+ * - the thread read-back is re-picked into exactly the seam's `ThreadMessage`
+ *   fields (prose + the tool surface); the summary/chat extras the server may
+ *   add are simply never copied, no strict-schema rejection anywhere;
  * - `getPlotAsset` maps ONLY the route's 404 to `UnknownPlotError` (the
  *   definitive miss the plot cache memoizes); a 401, a 5xx or a transport
  *   failure reject plainly and stay retryable;
@@ -70,9 +71,19 @@ export function createRestApi(deps: RestDeps): RestApi {
 
 		async getThread(id: string): Promise<ThreadMessage[]> {
 			const response = await deps.http.request(`sessions/${encodeURIComponent(id)}/messages`);
-			// [pointer · apps/server/src/persistence/thread-peek.ts ThreadMessage] — `{role, content}` ONLY, re-picked field by field.
+			// [pointer · the server's messages contract] — re-picked field by
+			// field: prose turns carry `{role, content}`; `ai` additionally
+			// carries `toolCalls`, `tool` carries the result fields. Unknown
+			// extras never reach `ThreadMessage`.
 			const messages = (await response.json()) as ThreadMessage[];
-			return messages.map((message) => ({ role: message.role, content: message.content }));
+			return messages.map((message) => ({
+				role: message.role,
+				content: message.content,
+				...(message.toolCalls === undefined ? {} : { toolCalls: message.toolCalls }),
+				...(message.toolCallId === undefined ? {} : { toolCallId: message.toolCallId }),
+				...(message.toolName === undefined ? {} : { toolName: message.toolName }),
+				...(message.status === undefined ? {} : { status: message.status }),
+			}));
 		},
 
 		async getReports(): Promise<ReportSummary[]> {

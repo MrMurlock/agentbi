@@ -52,29 +52,27 @@ function assertEmitterSpelling(emitter: string): void {
 describe("mock run scripts · the pinned run-event vocabulary", () => {
 	test("success script: run stamped envelope, full vocabulary, one run.done terminal", () => {
 		const events = series("success");
-		expect(events).toHaveLength(18);
+		expect(events).toHaveLength(14);
 		assertEnvelope(events);
 		expect(events.map((event) => event.type)).toEqual([
 			"run.start",
-			"reasoning.delta",
-			"message.delta",
 			"tool.start",
 			"tool.end",
 			"subagent.start",
 			"tool.start",
 			"tool.end",
 			"subagent.end",
-			"message.delta",
 			"subagent.start",
 			"tool.start",
 			"tool.end",
 			"subagent.end",
-			"message.delta",
 			"tool.start",
 			"tool.end",
 			"run.done",
 		]);
-		// Exactly ONE terminal, and it is last.
+		// Exactly ONE terminal, and it is last. No delta frames exist anywhere —
+		// they were removed from the envelope server-side (the expected sequence
+		// above has no delta arm, and the union no longer has the type).
 		expect(events.filter(isTerminal)).toHaveLength(1);
 		expect(events[events.length - 1]?.type).toBe("run.done");
 	});
@@ -86,21 +84,6 @@ describe("mock run scripts · the pinned run-event vocabulary", () => {
 		expect(done.answer).toContain(MOCK_ANSWER_PLOT_TOKEN);
 		expect(done.answer).toMatch(new RegExp(`plot:[a-f0-9]{16}`));
 		expect(MOCK_SUCCESS_PLOT_ID).toMatch(/^[a-f0-9]{16}$/);
-	});
-
-	test("success script: interleaved text + reasoning deltas share one message lifecycle", () => {
-		const events = series("success");
-		const textDeltas = events.filter((event): event is Extract<RunEvent, { type: "message.delta" }> => event.type === "message.delta");
-		const reasoningDeltas = events.filter(
-			(event): event is Extract<RunEvent, { type: "reasoning.delta" }> => event.type === "reasoning.delta",
-		);
-		expect(textDeltas.length).toBeGreaterThanOrEqual(2);
-		expect(reasoningDeltas.length).toBeGreaterThanOrEqual(1);
-		const messageIds = new Set(
-			[...textDeltas, ...reasoningDeltas].map((event) => event.messageId),
-		);
-		// One message lifecycle for the whole scripted turn.
-		expect(messageIds.size).toBe(1);
 	});
 
 	test("success script: two tool rounds correlation-narrowed by callId; tool.end carries NO name; emitters spelled root|domain-*", () => {
@@ -158,8 +141,6 @@ describe("mock run scripts · the pinned run-event vocabulary", () => {
 	test("both series: every event is a union member — the discriminated discriminator set, no foreign types", () => {
 		const LEGAL = new Set([
 			"run.start",
-			"message.delta",
-			"reasoning.delta",
 			"tool.start",
 			"tool.end",
 			"subagent.start",

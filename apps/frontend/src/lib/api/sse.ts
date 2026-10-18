@@ -54,8 +54,6 @@ interface StreamOptions {
 /** The closed discrimination set of the union [verbatim copy · types.ts RunEvent]. */
 const RUN_EVENT_TYPES: ReadonlySet<string> = new Set([
 	"run.start",
-	"message.delta",
-	"reasoning.delta",
 	"tool.start",
 	"tool.end",
 	"subagent.start",

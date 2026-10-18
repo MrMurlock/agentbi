@@ -43,23 +43,20 @@ export interface RunScriptContext {
 }
 
 /**
- * One scripted assistant turn: the mock streams its deltas one call at a time
- * (each `message.delta` submits a fragment), grouped under a single
- * `messageId` — reasoning first, as the card's interleaved requirement reads.
+ * One scripted assistant turn: the mock plays the whole observable activity
+ * surface (tool + subagent rounds) and ends in `run.done` with the FULL
+ * answer in one frame — the delta frames are gone server-side, so the mocks
+ * never draft one.
  */
-const DELTA_MESSAGE_ID = "mock-message-1";
 
 const SUCCESS_SCRIPT_DECORS: readonly RunEventDecor[] = [
 	{ type: "run.start" },
-	{ type: "reasoning.delta", messageId: DELTA_MESSAGE_ID, text: "La consulta pide ventas por región; necesito el KPI y su desglose regional." },
-	{ type: "message.delta", messageId: DELTA_MESSAGE_ID, text: "Te armo el análisis de ventas por región. Primero leo el KPI y las regiones disponibles." },
 	{ type: "tool.start", callId: "mock-call-1", name: "get_kpi", emitter: "root", input: { kpiId: "ventas-total", params: {} } },
 	{ type: "tool.end", callId: "mock-call-1", emitter: "root", status: "ok", output: { rows: 4 } },
 	{ type: "subagent.start", name: MOCK_SUBAGENT_NAME },
 	{ type: "tool.start", callId: "mock-call-2", name: "read_reference", emitter: MOCK_SUBAGENT_NAME, input: { reference: "ventas", limit: 5 } },
 	{ type: "tool.end", callId: "mock-call-2", emitter: MOCK_SUBAGENT_NAME, status: "ok", output: { rows: 5 } },
 	{ type: "subagent.end", name: MOCK_SUBAGENT_NAME, status: "ok" },
-	{ type: "message.delta", messageId: DELTA_MESSAGE_ID, text: "Con los datos en mano, genero el gráfico comparativo y quiero el detalle por sucursal." },
 	// The SECOND delegation to the SAME subagent name — the repeat-dispatch
 	// dedup case the card pins end-to-end: two rows, each resolved by its own
 	// end, in one strictly-increasing series.
@@ -67,7 +64,6 @@ const SUCCESS_SCRIPT_DECORS: readonly RunEventDecor[] = [
 	{ type: "tool.start", callId: "mock-call-4", name: "read_reference", emitter: MOCK_SUBAGENT_NAME, input: { reference: "ventas", limit: 3 } },
 	{ type: "tool.end", callId: "mock-call-4", emitter: MOCK_SUBAGENT_NAME, status: "ok", output: { rows: 3 } },
 	{ type: "subagent.end", name: MOCK_SUBAGENT_NAME, status: "ok" },
-	{ type: "message.delta", messageId: DELTA_MESSAGE_ID, text: "Con esto cierro: genero el gráfico comparativo y el resumen." },
 	{ type: "tool.start", callId: "mock-call-3", name: "create_plot", emitter: "root", input: { title: "Ventas por región" } },
 	{ type: "tool.end", callId: "mock-call-3", emitter: "root", status: "ok", output: { plotId: MOCK_SUCCESS_PLOT_ID } },
 	{ type: "run.done", answer: `Aquí está el análisis de ventas por región:\n\nEl gráfico siguiente compara los totales por región: ${MOCK_ANSWER_PLOT_TOKEN}.\n\nEl total del periodo crece 12% contra el trimestre anterior, y la Región Metropolitana explica más de la mitad del crecimiento.` },
@@ -79,8 +75,6 @@ const SUCCESS_SCRIPT_DECORS: readonly RunEventDecor[] = [
  */
 const FAILED_SCRIPT_DECORS: readonly RunEventDecor[] = [
 	{ type: "run.start" },
-	{ type: "reasoning.delta", messageId: DELTA_MESSAGE_ID, text: "Antes de responder necesito consultar la base; armo la llamada." },
-	{ type: "message.delta", messageId: DELTA_MESSAGE_ID, text: "Buscando los datos en la referencia…" },
 	{ type: "tool.start", callId: "mock-call-1", name: "get_kpi", emitter: "root", input: { kpiId: "ventas-total", params: {} } },
 	{ type: "tool.end", callId: "mock-call-1", emitter: "root", status: "error", output: { error: "referencia no disponible" } },
 	{ type: "run.failed", error: "La consulta a la referencia de ventas falló; reintentá la consulta en unos minutos." },
@@ -109,10 +103,6 @@ function stampDecor(decor: RunEventDecor, index: number, ctx: RunScriptContext):
 	const envelope: RunEventFields = { runId: ctx.runId, seq: index + 1, threadId: ctx.threadId };
 	switch (decor.type) {
 		case "run.start":
-			return { ...envelope, ...decor };
-		case "message.delta":
-			return { ...envelope, ...decor };
-		case "reasoning.delta":
 			return { ...envelope, ...decor };
 		case "tool.start":
 			return { ...envelope, ...decor };

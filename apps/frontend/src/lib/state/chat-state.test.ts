@@ -1,13 +1,12 @@
 /**
  * The chat state module's stream tests, exactly what the card pins the state
- * composition through: event-collapse of a run — deltas append to the
- * in-flight AI turn (reasoning riding the same message lifecycle as its own
- * field), tool and subagent rounds surface as per-event ActivityRows in
- * strict arrival order (tools resolved in place by `callId`, subagents
- * FIFO-resolving the oldest unresolved same-name row), `run.done` finalizes
- * with the answer the server's read-back carries, `run.failed` shows its
- * visible error state, and the terminal-less stream-death path resolves
- * every still-running claim to `interrupted`.
+ * composition through: event-collapse of a run — tool and subagent rounds
+ * surface as per-event ActivityRows in strict arrival order (tools resolved
+ * in place by `callId`, subagents FIFO-resolving the oldest unresolved
+ * same-name row), `run.done` lands the FULL answer in one frame (the delta
+ * frames are gone from the envelope), `run.failed` shows its visible error
+ * state, and the terminal-less stream-death path resolves every
+ * still-running claim to `interrupted`.
  *
  * Fold-ins (slice 5): the init-state rejection path rides here too — the
  * state level handles composition, and the composer (a component) handles the
@@ -141,7 +140,7 @@ function subagentRows(turn: ChatTurn): SubagentActivityRow[] {
 }
 
 describe("chat state · event collapse of the success vocabulary, gate by gate", () => {
-	test("deltas + reasoning separate from per-event rows: 4 tool rounds resolved by callId, BOTH same-name subagent rows resolved FIFO, arrival order intact", async () => {
+	test("4 tool rounds resolved by callId, output snapshots ride the rows, BOTH same-name subagent rows resolved FIFO, arrival order intact", async () => {
 		const fake = fakeApi("success");
 		const chat = createChatState(fake.api);
 		const pending = chat.send("primer run");
@@ -150,12 +149,12 @@ describe("chat state · event collapse of the success vocabulary, gate by gate",
 		const inFlight = (): ChatTurn => chat.turns[1]!;
 
 		// Before ANY event: the in-flight turn exists, the title side effect is
-		// already in the list (titling precedes the stream), no rows yet.
+		// already in the list (titling precedes the stream), no rows yet and NO
+		// prose (the answer only lands at run.done — no delta frames exist).
 		expect(chat.turns.length).toBe(2);
 		expect(chat.turns[0]?.role).toBe("user");
 		expect(inFlight().status).toBe("streaming");
 		expect(inFlight().content).toBe("");
-		expect(inFlight().reasoning).toBe("");
 		expect(inFlight().activity).toEqual([]);
 		expect(chat.streaming).toBe(true);
 		expect(chat.sessions[0]?.title).toBe("primer run");
@@ -164,17 +163,7 @@ describe("chat state · event collapse of the success vocabulary, gate by gate",
 		await settle();
 		expect(inFlight().status).toBe("streaming");
 		expect(inFlight().activity).toEqual([]);
-
-		fake.steps.next(); // reasoning.delta
-		await settle();
 		expect(inFlight().content).toBe("");
-		expect(inFlight().reasoning).toContain("ventas por región");
-		expect(inFlight().activity).toEqual([]); // reasoning is NOT an activity row
-
-		fake.steps.next(); // message.delta #1 → appends to the in-flight turn
-		await settle();
-		expect(inFlight().content).toContain("Te armo el análisis");
-		expect(inFlight().status).toBe("streaming");
 
 		fake.steps.next(); // tool.start get_kpi (root)
 		await settle();
@@ -191,6 +180,8 @@ describe("chat state · event collapse of the success vocabulary, gate by gate",
 		await settle();
 		expect(inFlight().activity).toHaveLength(1); // no duplicate row
 		expect(toolRow(inFlight(), "mock-call-1")?.status).toBe("ok");
+		// The output rides as the pretty-printed preview straight from the envelope.
+		expect(toolRow(inFlight(), "mock-call-1")?.output).toBe(JSON.stringify({ rows: 4 }, null, 2));
 
 		fake.steps.next(); // subagent.start domain-ventas (round 1)
 		await settle();
@@ -218,11 +209,6 @@ describe("chat state · event collapse of the success vocabulary, gate by gate",
 		expect(subagentRows(inFlight())[0]?.status).toBe("ok");
 		expect(subagentRows(inFlight())[1]?.name).toBeUndefined();
 
-		fake.steps.next(); // message.delta #2 → keeps appending to the prose
-		await settle();
-		expect(inFlight().content).toContain("Te armo el análisis");
-		expect(inFlight().content).toContain("Con los datos en mano");
-
 		fake.steps.next(); // subagent.start domain-ventas (round 2 — the SAME name again, before the plot round)
 		await settle();
 		expect(inFlight().activity).toHaveLength(4);
@@ -248,10 +234,6 @@ describe("chat state · event collapse of the success vocabulary, gate by gate",
 		expect(firstSubAfter?.status).toBe("ok");
 		expect(secondSubAfter?.status).toBe("ok"); // each delegation resolved its OWN row
 
-		fake.steps.next(); // message.delta #3
-		await settle();
-		expect(inFlight().status).toBe("streaming");
-
 		fake.steps.next(); // tool.start create_plot (root)
 		await settle();
 		expect(inFlight().activity).toHaveLength(6);
@@ -261,13 +243,12 @@ describe("chat state · event collapse of the success vocabulary, gate by gate",
 		await settle();
 		expect(toolRow(inFlight(), "mock-call-3")?.status).toBe("ok");
 
-		fake.steps.next(); // run.done → the ANSWER replaces the deltas, rows PERSIST
+		fake.steps.next(); // run.done → the ANSWER lands whole in one frame, rows PERSIST
 		await settle();
 		expect(inFlight().content).toContain("Aquí está el análisis");
 		expect(inFlight().content).toContain(MOCK_ANSWER_PLOT_TOKEN);
 		expect(inFlight().content).toContain(`plot:${MOCK_SUCCESS_PLOT_ID}`);
 		expect(inFlight().status).toBe("complete");
-		expect(inFlight().reasoning).toContain("ventas por región"); // the streamed reasoning persists
 		// Strict arrival order, never regrouped: the DOM order IS event order.
 		expect(inFlight().activity.map((row) => (row.kind === "tool" ? row.key : `subagent-${row.key}`))).toEqual([
 			"mock-call-1",
@@ -293,16 +274,11 @@ describe("chat state · the run.failed terminal shows the visible error state", 
 		const pending = chat.send("segunda consulta");
 		await settle();
 
-		// Walk to the tool.error round: run.start, reasoning, message, tool.start, tool.end(error).
+		// Walk to the tool.error round: run.start, tool.start, tool.end(error).
 		const inFlight = (): ChatTurn => chat.turns[1]!;
 		fake.steps.next(); // run.start
 		await settle();
-		fake.steps.next(); // reasoning.delta
-		await settle();
-		fake.steps.next(); // message.delta
-		await settle();
-		expect(inFlight().content).toContain("Buscando los datos"); // deltas streamed honestly before the terminal
-		expect(inFlight().reasoning).toContain("armo la llamada");
+		expect(inFlight().content).toBe(""); // no prose lands before the terminal — no delta frames exist
 
 		fake.steps.next(); // tool.start get_kpi (root)
 		await settle();
@@ -352,7 +328,6 @@ describe("chat state · offline consumption of the ACTUAL mock api", () => {
 		// same-name subagent rows, every one resolved, arrival order intact.
 		expect(second?.activity).toHaveLength(6);
 		expect(second?.activity.every((row) => row.status === "ok")).toBe(true);
-		expect(second?.reasoning).toContain("ventas por región");
 		expect(second?.error).toBeUndefined();
 		expect(second?.content).toContain(MOCK_ANSWER_PLOT_TOKEN);
 		expect(chat.streaming).toBe(false);
@@ -710,19 +685,42 @@ describe("chat state · startNewChat: surface + RETHROW (fix-slice-5)", () => {
 });
 
 describe("chat state · select + the honest history", () => {
-	test("selecting a seeded session loads its {role, content} read-back — history carries no fake metadata", async () => {
+	test("selecting a seeded session loads its read-back and SYNTHESIZES the toolCalls activity — pairing by toolCallId, unpaired calls render as plain used", async () => {
 		const chat = createChatState(createMockApi());
 		await chat.ensureSessions();
 		const seeded = chat.sessions.find((session) => session.title === "Ventas por región");
 		expect(seeded).toBeDefined();
 		await chat.select(seeded!.id);
-		expect(chat.turns.length).toBe(2);
+		// user, the toolCalls turn (rows synthesized), the final answer turn.
+		expect(chat.turns.length).toBe(3);
 		expect(chat.turns[0]?.role).toBe("user");
-		expect(chat.turns[1]?.role).toBe("ai");
-		expect(chat.turns[1]?.status).toBe("complete");
-		expect(chat.turns[1]?.reasoning).toBeNull();
-		expect(chat.turns[1]?.activity).toEqual([]); // the read-back drops activity and reasoning, honestly
-		expect(chat.turns[1]?.content).toContain(`plot:${MOCK_SUCCESS_PLOT_ID}`);
+
+		const activityTurn = chat.turns[1];
+		expect(activityTurn?.role).toBe("ai");
+		expect(activityTurn?.status).toBe("complete");
+		const rows = activityTurn?.activity ?? [];
+		expect(rows).toHaveLength(2); // both toolCalls entries synthesized, in call order
+		expect(rows.every((row) => row.kind === "tool" && row.emitter === "root")).toBe(true); // ONE root group, the live path's spelling
+
+		const paired = rows[0] as ToolActivityRow;
+		expect(paired.key).toBe("mock-hist-call-1");
+		expect(paired.name).toBe("get_kpi");
+		expect(paired.status).toBe("ok"); // paired with the read-back's tool result
+		expect(paired.input).toBe(JSON.stringify({ kpiId: "ventas-total", params: {} }));
+		expect(paired.output).toBe(JSON.stringify({ rows: 4 }, null, 2)); // pretty-printed object output
+		expect(paired.outputJson).toBe(true);
+
+		const unpaired = rows[1] as ToolActivityRow;
+		expect(unpaired.key).toBe("mock-hist-call-2");
+		expect(unpaired.name).toBe("task"); // the delegation renders as a regular row with its args
+		expect(unpaired.status).toBe("ok"); // unpaired → plain used
+		expect(unpaired.input).toBe(JSON.stringify({ description: "analiza ventas por región" }));
+		expect(unpaired.output).toBeNull();
+
+		const final = chat.turns[2];
+		expect(final?.role).toBe("ai");
+		expect(final?.activity).toEqual([]); // the answer turn carries no toolCalls
+		expect(final?.content).toContain(`plot:${MOCK_SUCCESS_PLOT_ID}`);
 	});
 
 	test("deselecting (null) returns to the init state and clears the thread", async () => {
@@ -746,7 +744,7 @@ describe("chat state · select + the honest history", () => {
 		await Promise.all([firstSelect, secondSelect]);
 		await settle(16);
 		expect(chat.selectedId).toBe(secondSession?.id);
-		expect(chat.turns.length).toBe(2);
+		expect(chat.turns.length).toBe(3); // the ventas seed: user + toolCalls turn + answer turn
 	});
 
 	test("selecting an unknown session is surfaced by the state's OWN catch (fix-slice-5), no rejection escapes", async () => {

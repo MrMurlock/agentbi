@@ -69,7 +69,21 @@ const CARTERA_THREAD: ThreadMessage[] = [
 
 const VENTAS_THREAD: ThreadMessage[] = [
 	{ role: "user", content: "¿Cómo se movieron las ventas por región este trimestre?" },
-	{ role: "ai", content: `El comparativo por región muestra el metropolitano a la cabeza y nórdica al alza: ${MOCK_ANSWER_PLOT_TOKEN}\n\nEl incremento del trimestre es 12% contra el anterior, con el interior plan orientando el desvío.` },
+	{
+		role: "ai",
+		content: "Consulto los KPI de ventas…",
+		toolCalls: [
+			{ id: "mock-hist-call-1", name: "get_kpi", args: { kpiId: "ventas-total", params: {} } },
+			{ id: "mock-hist-call-2", name: "task", args: { description: "analiza ventas por región" } },
+		],
+	},
+	// The result row paired with the FIRST call; the second call stays
+	// unpaired on purpose — a plain-used row, the honest reopened view.
+	{ role: "tool", toolCallId: "mock-hist-call-1", toolName: "get_kpi", status: "ok", content: '{"rows":4}' },
+	{
+		role: "ai",
+		content: `El comparativo por región muestra el metropolitano a la cabeza y nórdica al alza: ${MOCK_ANSWER_PLOT_TOKEN}\n\nEl incremento del trimestre es 12% contra el anterior, con el interior plan orientando el desvío.`,
+	},
 ];
 
 /** The content a summary row's `lastMessage` carries: the thread's last AI turn — the `run.done` answer the server set there. */

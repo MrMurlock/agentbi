@@ -87,21 +87,32 @@ describe("rest · sessions", () => {
 		expect((call?.init.headers as Headers).get("Authorization")).toBe("Bearer suite-token");
 	});
 
-	test("getThread: the read-back comes back exactly {role, content} per message", async () => {
+	test("getThread: the read-back comes back with the seam's fields per contract", async () => {
 		const { api } = client([
 			{
 				match: /\/api\/sessions\/abc-1\/messages$/,
 				status: 200,
 				body: JSON.stringify([
-					{ role: "user", content: "pregunta" },
-					{ role: "ai", content: "respuesta plot:9f8e7d6c5b4a3210" },
+					{ role: "user", content: "pregunta", mystery: true },
+					{
+						role: "ai",
+						content: "respuesta plot:9f8e7d6c5b4a3210",
+						toolCalls: [{ id: "call-1", name: "get_kpi", args: { kpiId: "x" } }],
+					},
+					{ role: "tool", toolCallId: "call-1", toolName: "get_kpi", status: "error", content: "no disponible", mystery: 7 },
 				]),
 			},
 		]);
 		const messages = await api.getThread("abc-1");
+		// The prose fields and the tool surface ride through; unknown extras never reach `ThreadMessage`.
 		expect(messages).toEqual([
 			{ role: "user", content: "pregunta" },
-			{ role: "ai", content: "respuesta plot:9f8e7d6c5b4a3210" },
+			{
+				role: "ai",
+				content: "respuesta plot:9f8e7d6c5b4a3210",
+				toolCalls: [{ id: "call-1", name: "get_kpi", args: { kpiId: "x" } }],
+			},
+			{ role: "tool", toolCallId: "call-1", toolName: "get_kpi", status: "error", content: "no disponible" },
 		]);
 	});
 

@@ -99,7 +99,7 @@ const PING = ": ping\n\n";
 
 /** [verbatim copies · types.ts RunEvent] — typed, so a field drift fails here first. */
 const START: RunEvent = { type: "run.start", runId: "r1", seq: 1, threadId: "t1" };
-const DELTA: RunEvent = { type: "message.delta", runId: "r1", seq: 2, threadId: "t1", messageId: "m1", text: "hola" };
+const TOOL: RunEvent = { type: "tool.start", runId: "r1", seq: 2, threadId: "t1", callId: "c1", name: "get_kpi", emitter: "root" };
 const DONE: RunEvent = { type: "run.done", runId: "r1", seq: 3, threadId: "t1", answer: "hola mundo" };
 const FAILED: RunEvent = { type: "run.failed", runId: "r1", seq: 4, threadId: "t1", error: "boom" };
 
@@ -157,16 +157,16 @@ describe("createSseApi · the typed yields (happy path)", () => {
 		const stream = plannedStream([
 			{ atMs: 1, kind: "chunk", text: frame(START) },
 			{ atMs: 2, kind: "chunk", text: PING },
-			{ atMs: 2, kind: "chunk", text: frame(DELTA) },
+			{ atMs: 2, kind: "chunk", text: frame(TOOL) },
 			{ atMs: 2, kind: "chunk", text: frame(DONE) },
 			// After the terminal: whatever the pump still flushes is ignored.
-			{ atMs: 80, kind: "chunk", text: frame(DELTA) },
+			{ atMs: 80, kind: "chunk", text: frame(TOOL) },
 			{ atMs: 80, kind: "chunk", text: PING },
 			{ atMs: 80, kind: "close" },
 		]);
 		const { sse } = makeSseApi(stream);
 		await expect(collect(await sse.sendPrompt("sess-1", "hola"))).resolves.toEqual({
-			events: [START, DELTA, DONE],
+			events: [START, TOOL, DONE],
 			failure: undefined,
 		});
 	});
@@ -185,7 +185,7 @@ describe("createSseApi · the typed yields (happy path)", () => {
 	});
 
 	test("frames split MID-LINE across chunks survive the boundary (the silent hand-rolled failure class)", async () => {
-		const whole = frame(START) + frame(DELTA) + frame(DONE);
+		const whole = frame(START) + frame(TOOL) + frame(DONE);
 		const pieces: PlannedAction[] = [];
 		for (let offset = 0; offset < whole.length; offset += 7) {
 			pieces.push({ atMs: 1, kind: "chunk", text: whole.slice(offset, offset + 7) });
@@ -194,7 +194,7 @@ describe("createSseApi · the typed yields (happy path)", () => {
 		const stream = plannedStream(pieces);
 		const { sse } = makeSseApi(stream);
 		await expect(collect(await sse.sendPrompt("sess-1", "hola"))).resolves.toEqual({
-			events: [START, DELTA, DONE],
+			events: [START, TOOL, DONE],
 			failure: undefined,
 		});
 	});
@@ -211,9 +211,9 @@ describe("createSseApi · the typed yields (happy path)", () => {
 
 	test("multi-line data joins per spec (the parser's job; the server sends single-line)", async () => {
 		const multiLine = [
-			"event: message.delta\n",
-			'data: {"type":"message.delta","runId":"r1","seq":2,"threadId":"t1","messageId":"m1",\n',
-			'data: "text":"hola"}\n\n',
+			"event: tool.start\n",
+			'data: {"type":"tool.start","runId":"r1","seq":2,"threadId":"t1","callId":"c1",\n',
+			'data: "name":"get_kpi","emitter":"root"}\n\n',
 		].join("");
 		const stream = plannedStream([
 			{ atMs: 1, kind: "chunk", text: multiLine.slice(0, 40) },
@@ -222,7 +222,7 @@ describe("createSseApi · the typed yields (happy path)", () => {
 		]);
 		const { sse } = makeSseApi(stream);
 		await expect(collect(await sse.sendPrompt("sess-1", "hola"))).resolves.toEqual({
-			events: [DELTA, DONE],
+			events: [TOOL, DONE],
 			failure: undefined,
 		});
 	});
@@ -248,12 +248,12 @@ describe("createSseApi · the death paths", () => {
 	test("end-of-stream WITHOUT a terminal throws — the interrupted presentation is chat state's job", async () => {
 		const stream = plannedStream([
 			{ atMs: 1, kind: "chunk", text: frame(START) },
-			{ atMs: 2, kind: "chunk", text: frame(DELTA) },
+			{ atMs: 2, kind: "chunk", text: frame(TOOL) },
 			{ atMs: 30, kind: "close" },
 		]);
 		const { sse } = makeSseApi(stream);
 		const { events, failure } = await collect(await sse.sendPrompt("sess-1", "hola"));
-		expect(events).toEqual([START, DELTA]);
+		expect(events).toEqual([START, TOOL]);
 		expect(String((failure as Error)?.message)).toMatch(/terminó sin un evento terminal/);
 	});
 
@@ -261,11 +261,11 @@ describe("createSseApi · the death paths", () => {
 		const stream = plannedStream([
 			{ atMs: 1, kind: "chunk", text: frame(START) },
 			// no pings, no close: the pump is wedged and the timer remains.
-			{ atMs: 5, kind: "chunk", text: frame(DELTA) },
+			{ atMs: 5, kind: "chunk", text: frame(TOOL) },
 		]);
 		const { sse } = makeSseApi(stream, 15);
 		const { events, failure } = await collect(await sse.sendPrompt("sess-1", "hola"));
-		expect(events).toEqual([START, DELTA]);
+		expect(events).toEqual([START, TOOL]);
 		expect((failure as Error)?.message).toBe("No llegaron datos ni latidos durante 15 ms: el flujo se considera muerto.");
 	});
 
@@ -286,7 +286,7 @@ describe("createSseApi · the death paths", () => {
 	test("a non-decodable data frame throws (a broken dialect, not skippable noise); sound frames before it are still delivered", async () => {
 		const stream = plannedStream([
 			{ atMs: 1, kind: "chunk", text: frame(START) },
-			{ atMs: 1, kind: "chunk", text: "event: message.delta\ndata: {oops\n\n" },
+			{ atMs: 1, kind: "chunk", text: "event: tool.start\ndata: {oops\n\n" },
 			{ atMs: 30, kind: "close" },
 		]);
 		const { sse } = makeSseApi(stream);
@@ -297,7 +297,7 @@ describe("createSseApi · the death paths", () => {
 
 	test("a non-object payload is the same broken-dialect throw (an envelope must carry type)", async () => {
 		const stream = plannedStream([
-			{ atMs: 1, kind: "chunk", text: "event: message.delta\ndata: [1,2,3]\n\n" },
+			{ atMs: 1, kind: "chunk", text: "event: tool.start\ndata: [1,2,3]\n\n" },
 			{ atMs: 20, kind: "close" },
 		]);
 		const { sse } = makeSseApi(stream);

@@ -9,14 +9,15 @@
  *   the server/mocks title BEFORE the stream starts — runs.ts:151-158 — so
  *   the send flow re-fetches as soon as `sendPrompt` resolves and the row is
  *   titled from the moment the run begins);
- * - the selected session + its thread turns: the read-back shape
- *   `{role, content}` only, collapsed into render turns;
- * - the send flow: in-flight turn assembly from the `RunEvent` stream —
- *   deltas append to the active AI turn (reasoning deltas ride the same
- *   message lifecycle as their OWN field, separate from the prose), tool and
+ * - the selected session + its thread turns: the read-back's prose turns
+ *   plus the synthesized `toolCalls` activity (tool results pair by
+ *   `toolCallId`), collapsed into render turns;
+ * - the send flow: in-flight turn assembly from the `RunEvent` stream — the
+ *   run keeps its prose silent until `run.done` lands the full `answer` in
+ *   one frame (the delta frames are gone from the envelope), tool and
  *   subagent rounds surface as per-event ActivityRows in strict arrival
- *   order (DOM order IS event order), `run.done`'s `answer` finalizes in
- *   place, `run.failed` renders a visible error state;
+ *   order (DOM order IS event order), `run.failed` renders a visible error
+ *   state;
  * - the new-chat flow: the client mints the UUID and carries it on
  *   `createSession` — the id never has fake server authority;
  * - the select/new-chat failure surface (`selectError`, fix-slice-5 review
@@ -32,7 +33,7 @@
  */
 
 import { api } from "../api/index.js";
-import type { AgentBIApi, RunEvent, SessionSummary } from "../api/types.js";
+import type { AgentBIApi, RunEvent, SessionSummary, ThreadMessage, ThreadToolCall } from "../api/types.js";
 import { auth, type AuthState } from "./auth.svelte.js";
 import { plotCache } from "./plot-cache.svelte.js";
 
@@ -45,7 +46,17 @@ export type ChatTurnStatus = "complete" | "streaming" | "failed";
  */
 export type ActivityStatus = "running" | "ok" | "error" | "interrupted";
 
-/** One tool round, rendered as its own row. `output` is deliberately absent — the surface never renders tool payloads. */
+/** The floor of the truncated plain-text preview a tool row's output carries. */
+export const MAX_OUTPUT_PREVIEW_CHARS = 300;
+
+/**
+ * One tool round, rendered as its own row. `input`/`output` are the
+ * envelope's own compacted JSON one-liners — nothing is invented or fetched;
+ * `output` (from `tool.end`) is truncated to `MAX_OUTPUT_PREVIEW_CHARS` and
+ * null when the round carried none. The same row shape is synthesized from a
+ * thread history's `toolCalls` read-back (the reopened-thread path), keyed by
+ * the call's own id.
+ */
 export interface ToolActivityRow {
 	kind: "tool";
 	/** The `callId` of the round: envelope-guaranteed and unique per call — THE {#each} key. */
@@ -55,6 +66,14 @@ export interface ToolActivityRow {
 	status: ActivityStatus;
 	/** `tool.start`'s `input` as the compacted JSON one-liner from the envelope; null when the round carried none. */
 	input: string | null;
+	/**
+	 * The output preview: compacted (pretty-printed when the value is an
+	 * object/array), truncated to `MAX_OUTPUT_PREVIEW_CHARS` either way; null
+	 * when the round carried none.
+	 */
+	output: string | null;
+	/** True when `output` is pretty-printed JSON (an object/array value) and renders in the `<pre>` block. */
+	outputJson: boolean;
 }
 
 /**
@@ -77,17 +96,18 @@ export type ActivityRow = ToolActivityRow | SubagentActivityRow;
 /** One render turn. No timestamps, no ids — the honest view of the thread. */
 export interface ChatTurn {
 	role: "user" | "ai";
-	/** The turn's prose: message deltas append here; `run.done`'s answer replaces it. */
+	/**
+	 * The turn's prose: silent until `run.done`'s `answer` lands (no delta
+	 * frames exist in the envelope), then the full answer at once.
+	 */
 	content: string;
-	/** Reasoning deltas of the in-flight message lifecycle; null when there is none. */
-	reasoning: string | null;
 	/**
 	 * The per-event activity rows of this turn, in arrival order (never
 	 * regrouped). Separate from the prose on purpose: activity appends and
 	 * status flips must not re-render (re-parse) the markdown answer. Rows
 	 * persist across `run.done`/`run.failed` — the completed turn keeps its
-	 * streamed activity until a re-selection drops them honestly
-	 * (histories carry `{role, content}` only).
+	 * streamed activity; a re-selection re-derives the rows honestly from
+	 * the read-back's `toolCalls` synthesis.
 	 */
 	activity: ActivityRow[];
 	status: ChatTurnStatus;
@@ -147,10 +167,29 @@ export interface ChatStateActions {
 
 export type ChatState = ChatStateView & ChatStateActions;
 
+/**
+ * The tool row's output preview. An object/array value renders pretty-printed
+ * (`JSON.stringify(value, null, 2)`, flagged so the view can use the `<pre>`
+ * block); anything else keeps the compacted JSON one-liner. Both spellings
+ * are hard-truncated to `MAX_OUTPUT_PREVIEW_CHARS` (the cap keeps any
+ * arbitrary payload shape trivial to render as text — deep structures are
+ * never walked, only stringified).
+ */
+interface OutputPreview {
+	text: string;
+	json: boolean;
+}
+
+function outputPreview(output: unknown): OutputPreview {
+	const json = typeof output === "object" && output !== null;
+	const text = json ? JSON.stringify(output, null, 2) : JSON.stringify(output);
+	const truncated = text.length <= MAX_OUTPUT_PREVIEW_CHARS ? text : `${text.slice(0, MAX_OUTPUT_PREVIEW_CHARS)}…`;
+	return { text: truncated, json };
+}
+
 const userTurn = (content: string): ChatTurn => ({
 	role: "user",
 	content,
-	reasoning: null,
 	activity: [],
 	status: "complete",
 });
@@ -158,19 +197,73 @@ const userTurn = (content: string): ChatTurn => ({
 const streamingTurn = (): ChatTurn => ({
 	role: "ai",
 	content: "",
-	reasoning: "",
 	activity: [],
 	status: "streaming",
 });
 
-/** Read-back turns: the honest `{role, content}` collapse, nothing more. */
-const historyTurn = (message: { role: "user" | "ai"; content: string }): ChatTurn => ({
-	role: message.role,
-	content: message.content,
-	reasoning: null,
-	activity: [],
-	status: "complete",
-});
+/** The ROOT envelope spelling the live path stamps on root tool rounds — the synthesized rows reuse it, so the grouping matches. */
+const ROOT_EMITTER = "root";
+
+/**
+ * A history tool-result message's output preview: the content is a plain
+ * string (capped server-side ~4000 chars) that typically carries compacted
+ * JSON — pretty-printed through the SAME `outputPreview` the live path uses
+ * whenever it parses to an object/array; non-JSON text stays as-is.
+ */
+function synthesizedOutput(content: string): OutputPreview {
+	const trimmed = content.trim();
+	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+		try {
+			const parsed = JSON.parse(trimmed) as unknown;
+			if (typeof parsed === "object" && parsed !== null) return outputPreview(parsed);
+		} catch {
+			// Not JSON after all — the plain-text spelling below is honest.
+		}
+	}
+	const text = content.length <= MAX_OUTPUT_PREVIEW_CHARS ? content : `${content.slice(0, MAX_OUTPUT_PREVIEW_CHARS)}…`;
+	return { text, json: false };
+}
+
+/**
+ * The reopened-thread path: the history read-back's `ai` `toolCalls` entries
+ * synthesize the SAME rows the live path produces — emitter `root` (all
+ * read-back calls are root-level), paired by `toolCallId` with this
+ * thread's `tool` messages for status and output; an UNPAIRED call renders
+ * as plain used (`ok`, no output). Delegations ride as regular rows with
+ * their args — subagent activity was never in the read-back, honestly.
+ */
+function synthesizeHistoryActivity(
+	toolCalls: ThreadToolCall[],
+	toolResults: Map<string, { status: "ok" | "error"; content: string }>,
+): ToolActivityRow[] {
+	return toolCalls.map((call) => {
+		const result = toolResults.get(call.id);
+		if (result === undefined) {
+			// The unpaired call: result unknown, rendered as plain used.
+			return {
+				kind: "tool",
+				key: call.id,
+				name: call.name,
+				emitter: ROOT_EMITTER,
+				status: "ok",
+				input: JSON.stringify(call.args),
+				output: null,
+				outputJson: false,
+			};
+		}
+		const preview = synthesizedOutput(result.content);
+		return {
+			kind: "tool",
+			key: call.id,
+			name: call.name,
+			emitter: ROOT_EMITTER,
+			status: result.status,
+			input: JSON.stringify(call.args),
+			output: preview.text,
+			outputJson: preview.json,
+		};
+	});
+}
 
 /**
  * One RunEvent applied to the in-flight turn. Tool rows correlate by the
@@ -182,14 +275,6 @@ function applyRunEvent(turn: ChatTurn, event: RunEvent, nextSubagentKey: () => n
 	switch (event.type) {
 		case "run.start":
 			// The rows list stays empty until a round speaks.
-			break;
-		case "reasoning.delta":
-			turn.reasoning = (turn.reasoning ?? "") + event.text;
-			break;
-		case "message.delta":
-			turn.content += event.text;
-			// Tokens may land mid-stream: prime the cache incrementally.
-			plotCache.prime(turn.content);
 			break;
 		case "tool.start":
 			// One row per tool.start, status `running` until its `tool.end`
@@ -203,15 +288,28 @@ function applyRunEvent(turn: ChatTurn, event: RunEvent, nextSubagentKey: () => n
 				emitter: event.emitter,
 				status: "running",
 				input: event.input === undefined ? null : JSON.stringify(event.input),
+				output: null,
+				outputJson: false,
 			});
 			break;
 		case "tool.end": {
 			// Resolved IN PLACE by `callId` — no duplicate row, no name guessing.
+			// The output rides as the truncated preview the activity surface
+			// renders (pretty-printed for objects/arrays); nothing is invented
+			// or fetched.
 			const row = turn.activity.find(
 				(candidate): candidate is ToolActivityRow => candidate.kind === "tool" && candidate.key === event.callId,
 			);
 			if (row !== undefined) {
 				row.status = event.status;
+				if (event.output === undefined) {
+					row.output = null;
+					row.outputJson = false;
+				} else {
+					const preview = outputPreview(event.output);
+					row.output = preview.text;
+					row.outputJson = preview.json;
+				}
 			}
 			break;
 		}
@@ -237,13 +335,11 @@ function applyRunEvent(turn: ChatTurn, event: RunEvent, nextSubagentKey: () => n
 			break;
 		}
 		case "run.done":
-			// The final answer REPLACES the deltas — the same turn the server's
-			// read-back will carry, so a re-fetch after the run shows the same
-			// prose. The streamed reasoning and the activity rows PERSIST in the
-			// completed turn — they arrived live; only a re-selection drops
-			// them, honestly, with the `{role, content}` read-back.
+			// The full answer in ONE frame — the only prose surface left. The
+			// activity rows PERSIST in the completed turn — they arrived live;
+			// only a re-selection drops them, honestly — the next history
+			// read-back synthesizes the same rounds from `toolCalls`.
 			turn.content = event.answer;
-			turn.reasoning = (turn.reasoning ?? "") || null;
 			turn.status = "complete";
 			plotCache.prime(event.answer);
 			break;
@@ -304,7 +400,30 @@ export function createChatState(data: AgentBIApi, authState: AuthState = auth): 
 		try {
 			const history = await data.getThread(id);
 			if (seq !== selectionSeq) return; // a later selection won the race
-			turns = history.map(historyTurn);
+			// The pairing source: every `tool` result message of the read-back,
+			// keyed by `toolCallId` for the synthesized activity rows.
+			const toolResults = new Map<string, { status: "ok" | "error"; content: string }>();
+			for (const message of history) {
+				if (message.role === "tool" && message.toolCallId !== undefined) {
+					toolResults.set(message.toolCallId, { status: message.status ?? "ok", content: message.content });
+				}
+			}
+			// Prose turns with their synthesized root activity; `tool` messages
+			// are RESULT rows only — consumed by the pairing above, never a
+			// render turn of their own.
+			turns = [];
+			for (const message of history) {
+				if (message.role === "tool") continue;
+				turns.push({
+					role: message.role,
+					content: message.content,
+					activity:
+						message.role === "ai" && message.toolCalls !== undefined
+							? synthesizeHistoryActivity(message.toolCalls, toolResults)
+							: [],
+					status: "complete",
+				});
+			}
 			for (const turn of turns) {
 				plotCache.prime(turn.content);
 			}

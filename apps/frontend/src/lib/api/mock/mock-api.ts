@@ -19,8 +19,10 @@
  * - A consumer dropping the iteration never aborts a script: the generator
  *   plays to its one terminal on its own pacing.
  * - No timestamps are manufactured for the views: summary rows carry
- *   `{id, title, lastMessage}` only, and the thread history carries
- *   `{role, content}` only.
+ *   `{id, title, lastMessage}` only, and the thread history carries the
+ *   seam's `ThreadMessage` fields (the seeded threads may embed the
+ *   `toolCalls`/`tool` surface the synthesized activity pairs from; the
+ *   mock's own scripted runs record prose turns only).
  */
 
 import { UnknownPlotError, type AgentBIApi, type RunEvent, type SessionSummary, type ThreadMessage } from "../types.js";
@@ -80,13 +82,11 @@ function deriveMockTitle(prompt: string): string {
 }
 
 /**
- * The play pacing, ms per event type: deltas pulse FAST so the view literally
- * streams, rounds breathe so the tool/subagent activity line has a beat.
+ * The play pacing, ms per event type: rounds breathe so the tool/subagent
+ * activity surface has a beat.
  */
 const PLAY_PACE_MS: Partial<Record<RunEvent["type"], number>> = {
 	"run.start": 120,
-	"message.delta": 80,
-	"reasoning.delta": 80,
 	"tool.start": 320,
 	"tool.end": 160,
 	"subagent.start": 320,
