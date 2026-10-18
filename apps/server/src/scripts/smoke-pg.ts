@@ -31,7 +31,7 @@ import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 import { PrismaClient } from "../infra/db/generated/prisma/client";
-import { readThreadMessages } from "../persistence/thread-peek";
+import { readThreadMessages, type ThreadMessage } from "../persistence/thread-peek";
 
 /** Rounds each worker interleaves the two write shapes for. */
 const ROUNDS = 10;
@@ -130,7 +130,7 @@ async function workerLoop(
 
 /** Message at index i is round ⌊i/2⌋+1's turn: the user prompt verbatim, the ai reply carrying it inside the payload. */
 function expectThreadMessages(
-	messages: { role: "user" | "ai"; content: string }[],
+	messages: ThreadMessage[],
 	worker: number,
 	threadId: string,
 ): void {

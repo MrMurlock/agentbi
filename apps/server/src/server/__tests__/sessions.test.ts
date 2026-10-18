@@ -4,7 +4,9 @@
  *
  * The store is the in-memory stub of `memory-session-store.ts`; the runtime
  * stub is a stream-less `RunEventSource` the run route never touches here; the
- * read-back is a spy that answers the honest `{role, content}` shape. The
+ * read-back is a spy that answers the honest `{role, content, …}` shape —
+ * root-level tool activity included (ai `toolCalls`, `role: "tool"` entries).
+ * The
  * bearer gate is exercised at the two failure pitches the story names
  * (missing header, wrong token) plus the happy path behind it.
  */
@@ -105,6 +107,38 @@ describe("the session/message REST surface", () => {
 			{ role: "ai", content: "respuesta" },
 		]);
 		expect(readCalls).toEqual(["thread-1"]);
+	});
+
+	test("the messages route serves the extended shape verbatim: ai toolCalls and tool results ride through unchanged", async () => {
+		// The spy's answer IS the read-back contract; this pins that the route
+		// does not strip or reshape the tool-activity fields the frontend
+		// rebuilds old threads from.
+		const activity = [
+			{ role: "user", content: "pregunta" },
+			{
+				role: "ai",
+				content: "",
+				toolCalls: [{ id: "call-1", name: "get_kpi", args: { kpiId: "money_moved" } }],
+			},
+			{
+				role: "tool",
+				toolCallId: "call-1",
+				toolName: "get_kpi",
+				status: "error" as const,
+				content: "no disponible",
+			},
+			{ role: "ai", content: "respuesta" },
+		];
+		const app = makeApp(activity as ThreadMessage[]);
+		const created = await app.request("/api/sessions", {
+			method: "POST",
+			headers: { "content-type": "application/json", ...AUTH },
+			body: JSON.stringify({ id: "thread-1" }),
+		});
+		expect(created.status).toBe(201);
+		const messages = await app.request("/api/sessions/thread-1/messages", { headers: AUTH });
+		expect(messages.status).toBe(200);
+		expect((await messages.json()) as unknown).toEqual(activity);
 	});
 
 	test("409 on a duplicate id (SessionExistsError → 409)", async () => {

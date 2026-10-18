@@ -12,8 +12,9 @@
  *   the unknown-id absence contract (scenario 1);
  * - `readThreadMessages` over a REAL agent run carried by the REAL saver —
  *   the mapping's shape against checkpoint data that went over the wire
- *   (scenario 2), INCLUDING the intermediate tool-calling ai turns a real
- *   delegation records and the honest read-back must exclude;
+ *   (scenario 2), INCLUDING the root-level tool activity a real delegation
+ *   records: the tool-calling ai turn (with `toolCalls`) and its ToolMessage
+ *   (role "tool");
  * - the pool's fatal-logger: the 'error' listener attached at open, exercised
  *   with a fake idle-client failure (named on stderr, pool closed, no throw);
  * - thread continuity where MEMORY cannot be the witness: two asks under one
@@ -173,13 +174,13 @@ if (probe) {
 			}
 		}, 30_000);
 
-		it("readThreadMessages excludes the intermediate tool-calling ai turns a REAL delegation produces", async () => {
+		it("readThreadMessages surfaces root-level tool activity from a REAL delegation: the tool-calling ai turn and its ToolMessage", async () => {
 			const threadId = `${TEST_PREFIX}delegation-${crypto.randomUUID()}`;
 			// The delegation shape the offline suites pin: ONE task tool call,
 			// then the aggregate over the tool result. The tool-call turn IS an
-			// ai message in the persisted thread (empty text, tool_calls set) —
-			// exactly the intermediate turn the honest read-back must not
-			// surface as an empty ai turn.
+			// ai message in the persisted thread (empty text, tool_calls set) and
+			// its ToolMessage the activity record — both surface now, the
+			// frontend's rebuild for old threads.
 			const harness = await agentRtHarness({
 				orchestrator: (messages: BaseMessage[]) => {
 					const last = messages[messages.length - 1];
@@ -200,14 +201,18 @@ if (probe) {
 				const answer = await harness.runtime.ask("¿Cómo va el comercial?", threadId);
 				expect(answer).toBe("el agregado final");
 
-				// Only the substantive conversation comes back: the ask and the
-				// final aggregate — the tool-calling ai turn and the tool result
-				// are control flow, not turns.
+				// The conversation PLUS the tool activity, in checkpoint order:
+				// the ask, the tool-calling ai turn (task_calls on it), the task
+				// result as a role-"tool" entry, and the final aggregate.
 				const messages = await persistence.readThreadMessages(threadId);
-				expect(messages.map((m) => m.role)).toEqual(["user", "ai"]);
+				expect(messages.map((m) => m.role)).toEqual(["user", "ai", "tool", "ai"]);
+				expect(messages[1]?.toolCalls?.[0]?.name).toBe("task");
+				expect(messages[1]?.toolCalls?.[0]?.args["subagent_type"]).toBe("domain-comercial");
 				expect(messages[0]?.content).toBe("¿Cómo va el comercial?");
-				expect(messages[1]?.content).toBe("el agregado final");
-				expect(messages.every((m) => m.content.trim().length > 0)).toBe(true);
+				expect(messages[3]?.content).toBe("el agregado final");
+				expect(messages[2]?.toolName).toBe("task");
+				expect(messages[2]?.status).toBe("ok");
+				expect(messages[2]?.toolCallId).toBe("c");
 			} finally {
 				await persistence.saver.deleteThread(threadId);
 			}
