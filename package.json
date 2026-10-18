@@ -35,5 +35,11 @@
 	},
 	"peerDependencies": {
 		"typescript": "^5"
+	},
+	"overrides": {
+		"@langchain/core": "1.2.18"
+	},
+	"resolutions": {
+		"@langchain/core": "1.2.18"
 	}
 }
