@@ -147,7 +147,7 @@ export function makeReportTools(
 				"de gráficos (de create_plot) van SOLO en el campo `plots`; la sección de gráficos la compone la herramienta.",
 			schema: ReportInputSchema,
 			invoke: async (raw) => {
-				const input = parseToolInput(ReportInputSchema, raw);
+				const input = parseToolInput(ReportInputSchema, raw, "write_report");
 				const resolvedDir = resolve(reportsDir);
 
 				// Plot validation before ANY write: an id that resolves to no

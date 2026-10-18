@@ -20,6 +20,33 @@
  *
  * `strict()` everywhere: an operation the kernel could not express must not
  * reach the tool as a silently-dropped extra field.
+ *
+ * **JSON-string tolerance on the shaped arguments — JSON-schema-VISIBLE only.** Production failure, verbatim:
+ * the model invoked `operate_reference` with `on: "[{\"leftField\": …, \"rightField\": …}]"`
+ * — the ARRAY as one JSON STRING. Models routinely stringify nested arguments,
+ * so the array/object-shaped fields below unwrap a string that parses to a
+ * shaped value. WRAPPING MUST STAY JSON-SCHEMA-VISIBLE — `z.preprocess` is NOT
+ * allowed here: production hands langchain a STATIC JSON schema built by
+ * `z.toJSONSchema` (`asLangChainTool` in `../domain-subagents.ts`), and langchain
+ * validates model tool_call args against that schema BEFORE the record's
+ * `invoke` — while `z.toJSONSchema` silently DROPS preprocess, so any
+ * preprocess-based tolerance never executes in production. The visible shape is
+ * `z.union([<original shape>, z.string().transform(unwrap).pipe(<original shape>)])`
+ * → `anyOf: [<shape>, {"type":"string"}]`: the union's string branch accepts raw
+ * strings, the transform JSON.parses them — on parse failure the ORIGINAL string
+ * comes back, so the pipe's shape validation fires with its normal detailed
+ * message (nothing is thrown inside the transform) — and a parsed value is
+ * validated exactly as before. The tolerance is NOT looser
+ * validation: a string that is not JSON (or parses to an unshaped scalar) is
+ * passed through UNCHANGED, so the schema's own — detailed — error fires as it
+ * always did. Deliberately NOT unwrapped: scalar fields (`join`'s per-entry
+ * `leftField`/`rightField`, a condition's scalar `value` on its own) — a name like
+ * `purchase_order_id` is not valid JSON, so there is nothing unwritable-more;
+ * unwrapping scalar strings would corrupt a legitimately-quoted value for a
+ * doubly-encoded specimen this surface has never observed. (A condition's scalar
+ * `value` carries the union too so its LIST form — the same nested-arg encoding
+ * as the containers — survives the static gate; a scalar string validates
+ * unchanged against the union's string branch.)
  */
 
 import { z } from "zod";
@@ -63,11 +90,60 @@ export interface FilterConditionInput {
 
 const scalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
+/**
+ * The one shape-aware unwrap: a STRING whose `JSON.parse` yields an array or a
+ * plain object becomes that value; anything else — non-strings, non-JSON
+ * strings, JSON scalars — passes through UNCHANGED, so zod's own detailed
+ * rejection (path included) is unchanged for genuine errors.
+ */
+function unwrapEncodedShape(value: unknown): unknown {
+	if (typeof value !== "string") {
+		return value;
+	}
+	try {
+		const parsed: unknown = JSON.parse(value);
+		if (Array.isArray(parsed) || (parsed !== null && typeof parsed === "object")) {
+			return parsed;
+		}
+	} catch {
+		// Not JSON — the string belongs to the field itself; the schema will speak.
+	}
+	return value;
+}
+
+/**
+ * The JSON-schema-VISIBLE encoded-shape tolerance. Wrap a shaped field's schema
+ * as `z.union([<shape>, z.string().transform(unwrap).pipe(<shape>)])`:
+ * `z.toJSONSchema` emits `anyOf: [<shape>, {"type":"string"}]` for it, so the
+ * static gate langchain validates against (see the header) lets strings in,
+ * while the record's `invoke` receives the parsed-and-validated value. A string
+ * that is not JSON (or parses to an unshaped scalar) passes through UNCHANGED,
+ * so the shape's own — detailed — error fires; nothing is thrown inside the
+ * transform.
+ */
+function shaped<S extends z.ZodType>(schema: S) {
+	return z.union([schema, z.string().transform(unwrapEncodedShape).pipe(schema)], {
+		// The union's own wrapper flattens to a bare "Invalid input"; the LAST
+		// branch's nested issues — the pipe's shape validation over the parsed
+		// value — ARE the detailed array-branch errors, so they surface verbatim.
+		error: (issue) => {
+			const { errors } = issue as unknown as { errors?: { path: (string | number)[]; message: string }[][] };
+			const nested = (errors ?? []).at(-1) ?? [];
+			const detail = nested.map((nestedIssue) =>
+				nestedIssue.path.length > 0 ? `${nestedIssue.path.join(".")}: ${nestedIssue.message}` : nestedIssue.message,
+			).join(" / ");
+			return detail.length > 0 ? detail : issue.message;
+		},
+	});
+}
+
 export const FilterConditionSchema: z.ZodType<FilterConditionInput> = z
 	.object({
 		field: z.string().min(1),
 		operator: z.enum(FILTER_OPERATORS),
-		value: z.union([scalarSchema, z.array(scalarSchema)]),
+		// A stringified list (`"value": "[\"a\", \"b\"]"`) is the same nested-arg
+		// encoding as the containers — unwrapped shaped; a scalar string stays.
+		value: shaped(z.union([scalarSchema, z.array(scalarSchema)])),
 	})
 	.strict();
 
@@ -84,16 +160,16 @@ export const OperateInputSchema = z.discriminatedUnion("operation", [
 		.object({
 			operation: z.literal("filter"),
 			referenceId: z.string().min(1),
-			conditions: z.array(FilterConditionSchema).min(1),
+			conditions: shaped(z.array(FilterConditionSchema).min(1)),
 		})
 		.strict(),
 	z
 		.object({
 			operation: z.literal("aggregate"),
 			referenceId: z.string().min(1),
-			groupBy: z.array(z.string().min(1)).optional(),
-			aggregations: z.record(z.string(), aggregationSpec),
-			orderBy: z.array(z.object({ field: z.string().min(1), direction: z.enum(["asc", "desc"]) })).optional(),
+			groupBy: shaped(z.array(z.string().min(1))).optional(),
+			aggregations: shaped(z.record(z.string(), aggregationSpec)),
+			orderBy: shaped(z.array(z.object({ field: z.string().min(1), direction: z.enum(["asc", "desc"]) }))).optional(),
 			limit: z.number().int().min(1).max(1000).optional(),
 		})
 		.strict(),
@@ -103,7 +179,7 @@ export const OperateInputSchema = z.discriminatedUnion("operation", [
 			referenceId: z.string().min(1),
 			rightReferenceId: z.string().min(1),
 			joinType: z.enum(["inner", "left", "right", "full"]),
-			on: z.array(z.object({ leftField: z.string().min(1), rightField: z.string().min(1) })).min(1),
+			on: shaped(z.array(z.object({ leftField: z.string().min(1), rightField: z.string().min(1) })).min(1)),
 		})
 		.strict(),
 	z

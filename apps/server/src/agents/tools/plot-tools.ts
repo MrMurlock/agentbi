@@ -38,7 +38,9 @@
  * dirname assert are the only filesystem ceremony.
  *
  * **The tool prints nothing** — channel use would bypass the runtime's
- * one-output contract. No `console.*` anywhere in this module.
+ * one-output contract. No `console.*` anywhere in this module besides the
+ * sanctioned `[tool-fail]` STDERR line (failure-log.ts) on the render-prop
+ * guard: STDERR is the narration channel, never the run's answer.
  */
 
 import { createHash } from "node:crypto";
@@ -49,6 +51,7 @@ import * as vegaLite from "vega-lite";
 import { z } from "zod";
 import { type KpiTool, parseToolInput } from "./kpi-tools";
 import { ToolSurfaceError, withToolError } from "./errors";
+import { logToolFailure } from "./failure-log";
 
 /**
  * Engine note: `vega-lite@6.5.0` declares `engines: { node: ">=22" }`. This
@@ -99,6 +102,36 @@ export type PlotRowsGetter = (
 
 /** The render seam, injected so the offline suites render nothing; defaults to the real Vega pipeline. */
 export type PlotRenderer = (spec: Record<string, unknown>) => Promise<string>;
+
+/**
+ * The top-level properties that make a Vega-Lite spec render at all (the first
+ * compile-time failure production observed: `{data, encoding, title}` with no
+ * `mark` — the compiler answered with a giant dump for something the model
+ * could fix in one line). A spec carrying NONE of these is refused HERE, before
+ * the render, and the model must fix its spec — a default `mark` is never
+ * auto-injected, because the tool would then publish a chart the model never
+ * chose.
+ */
+const RENDER_PROPS = ["mark", "layer", "facet", "hconcat", "vconcat", "concat", "repeat"] as const;
+
+/**
+ * The missing-render-property row: what is required, the per-clause alternatives,
+ * and what the spec actually carried — everything the model needs, nothing else.
+ */
+function specWithoutRenderPropError(spec: Record<string, unknown>): ToolSurfaceError {
+	const keys = Object.keys(spec);
+	const rendered = keys.length > 0 ? keys.join(", ") : "(none)";
+	return new ToolSurfaceError(
+		`The plot spec has no render property: add a top-level "mark" (or one of ` +
+			`layer, facet, concat, hconcat, vconcat, repeat) so Vega-Lite has something to draw. ` +
+			`Received top-level keys: ${rendered}.`,
+	);
+}
+
+/** Does the spec carry at least one first-class render property? */
+function hasRenderProp(spec: Record<string, unknown>): boolean {
+	return RENDER_PROPS.some((prop) => prop in spec);
+}
 
 /**
  * The real render: Vega-Lite compile → vega parse → View (`renderer: "none"`,
@@ -205,7 +238,20 @@ export function makePlotTools(deps: {
 			schema: CreatePlotInputSchema,
 			invoke: async (raw) =>
 				withToolError(async () => {
-					const input: CreatePlotInput = parseToolInput(CreatePlotInputSchema, raw);
+					const input: CreatePlotInput = parseToolInput(CreatePlotInputSchema, raw, "create_plot");
+
+					// The render-prop guard runs FIRST, before any engine read: a spec
+					// Vega-Lite cannot compile needs the crisp row above and a spec log,
+					// never the compiler's giant dump.
+					if (!hasRenderProp(input.spec)) {
+						const error = specWithoutRenderPropError(input.spec);
+						logToolFailure({
+							kind: "spec",
+							tool: "create_plot",
+							detail: `${error.message} spec preview: ${JSON.stringify(input.spec).slice(0, 300)}`,
+						});
+						throw error;
+					}
 
 					// cap + 1, checked against the returned TOTAL rowCount — read-limit
 					// and cap answer different questions (rows-in vs rows-there-are).

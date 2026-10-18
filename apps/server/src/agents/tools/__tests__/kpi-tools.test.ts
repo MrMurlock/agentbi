@@ -21,7 +21,9 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import { type ConfigLoader, type KPIDefinition, ConfigLoader as Loader } from "config";
 import { DataIntegration, MemoryStructuredStore } from "data-integration";
 import { KPI_TOOL_NAMES, makeKpiTools, type KpiTools } from "../kpi-tools";
+import { OperateInputSchema } from "../op-schemas";
 import { ToolInputParsingError, ToolSurfaceError } from "../errors";
+import { z } from "zod";
 
 /** The real 20-row fixture: the one the AC judge the surface's filter walk. */
 const CSV = [
@@ -934,8 +936,7 @@ describe("operate_reference — the merged dispatch", () => {
 		});
 
 		/** AC 4: duplicate right-side columns arrive aliased through the kernel's select builder. */
-		test("duplicate right-side columns arrive aliased", async () => {
-			const h = await memoryHarness({ alsoCustomers: true });
+		test("duplicate right-side columns arrive aliased", async () => {			const h = await memoryHarness({ alsoCustomers: true });
 			enqueueViewCount(h.store, 15);
 			enqueueSample(h.store, []);
 
@@ -956,6 +957,146 @@ describe("operate_reference — the merged dispatch", () => {
 			expect(viewSql).toContain('AS l LEFT JOIN "customers" AS r ON l."order_id" = r."order_id"');
 			expect(viewSql).toContain('r."order_id" AS "order_id_right"');
 		});
+	});
+});
+
+/**
+ * The JSON-string tolerance (the production fix): models routinely stringify
+ * nested arguments — the captured failure was `on` arriving as one JSON STRING
+ * — so the shaped fields unwrap such payloads while garbage strings keep the
+ * schema's own detailed error. Executed against the same Memory-adapter
+ * harness, so a parsed payload is also a DERIVED payload.
+ */
+describe("operate_reference — stringified nested args (the production shape)", () => {
+	/**
+	 * The PRODUCTION gate this surface is judged by: `asLangChainTool` hands
+	 * langchain a STATIC JSON schema (`z.toJSONSchema`, io input / openapi-3.0)
+	 * and langchain validates model tool_call args against it BEFORE the
+	 * record's invoke — so the string tolerance must be JSON-schema-VISIBLE
+	 * (`anyOf` carrying `{"type":"string"}`) or the tool never sees the call.
+	 */
+	const SHAPED_FIELDS = [
+		["join", "on"],
+		["filter", "conditions"],
+		["aggregate", "aggregations"],
+		["aggregate", "groupBy"],
+		["aggregate", "orderBy"],
+	] as const;
+
+	test("the static JSON-schema gate accepts the stringified form: anyOf with a string member per shaped field", () => {
+		const json = z.toJSONSchema(OperateInputSchema, { io: "input", target: "openapi-3.0" });
+		const members = SHAPED_FIELDS.map(([operation, field]) => {
+			const arm = (json.oneOf as Array<{ properties: Record<string, unknown> } | undefined>)
+				.map((armSchema) => armSchema?.properties?.[field])
+				.find(Boolean);
+			const anyOf = arm as { anyOf: unknown[] } | undefined;
+			return { operation, field, anyOf };
+		});
+		for (const { operation, field, anyOf } of members) {
+			expect(anyOf, `${operation}.${field} must carry an anyOf`).toBeDefined();
+			// One member is the original shape; ONE is the raw string the gate
+			// must let in.
+			const rawStringMember = anyOf?.anyOf
+				.map((member: unknown) => member as { type?: string })
+				.some((member) => member.type === "string");
+			expect(rawStringMember, `${operation}.${field}'s anyOf must carry {"type":"string"}`).toBe(true);
+		}
+	});
+
+	/** The EXACT production arm: join whose `on` arrives as one JSON string. */
+	const STRINGIFIED_ON = JSON.stringify([{ leftField: "order_id", rightField: "order_id" }]);
+
+	test("the verbatim production payload shape parses at the schema itself (purchase_order_id vs id)", () => {
+		const parsed = OperateInputSchema.safeParse({
+			operation: "join",
+			referenceId: "purchase_orders",
+			rightReferenceId: "orders",
+			joinType: "inner",
+			on: '[{"leftField": "purchase_order_id", "rightField": "id"}]',
+		});
+		expect(parsed.success).toBe(true);
+	});
+
+	test("the production payload parses and executes: join with `on` as a JSON string", async () => {
+		const h = await memoryHarness({ alsoCustomers: true });
+		enqueueViewCount(h.store, 15);
+		enqueueSample(h.store, []);
+
+		const result = await h.tools.operateReference.invoke({
+			operation: "join",
+			referenceId: "orders",
+			rightReferenceId: "customers",
+			joinType: "inner",
+			on: STRINGIFIED_ON,
+		} as unknown as Parameters<KpiTools["operateReference"]["invoke"]>[0]);
+
+		expect(result.operation).toBe("join");
+		expect(result.reference.kind).toBe("derived");
+		// The parsed shape is what the kernel saw — the aliased right-side join.
+		expect(result.reference.schema.map((column) => column.name)).toContain("order_id_right");
+	});
+
+	test("a JSON-string `conditions` parses and executes: filter over the real fixture", async () => {
+		const h = await memoryHarness();
+		enqueueViewCount(h.store, 10);
+		enqueueSample(h.store, []);
+
+		const result = await h.tools.operateReference.invoke({
+			operation: "filter",
+			referenceId: "orders",
+			conditions: JSON.stringify([{ field: "region", operator: "eq", value: "south" }]),
+		} as unknown as Parameters<KpiTools["operateReference"]["invoke"]>[0]);
+
+		expect(result.reference.kind).toBe("derived");
+		expect(h.store.viewSelectSql(h.viewName(result.reference.id))).toContain(`"region" = 'south'`);
+	});
+
+	test("a JSON-string `aggregations` record parses and executes", async () => {
+		const h = await memoryHarness();
+		enqueueViewCount(h.store, 6);
+		enqueueSample(h.store, []);
+
+		const result = await h.tools.operateReference.invoke({
+			operation: "aggregate",
+			referenceId: "orders",
+			groupBy: JSON.stringify(["region"]),
+			aggregations: JSON.stringify({ revenue: { fn: "sum", field: "amount" } }),
+		} as unknown as Parameters<KpiTools["operateReference"]["invoke"]>[0]);
+
+		expect(result.operation).toBe("aggregate");
+		const viewSql = h.store.viewSelectSql(h.viewName(result.reference.id)) ?? "";
+		expect(viewSql).toContain('SUM("amount") AS "revenue"');
+	});
+
+	test("an invalid JSON string is NOT unwrapped: the schema's detailed error names the path", async () => {
+		const h = await memoryHarness({ alsoCustomers: true });
+
+		const refusal = await failureOf(() =>
+			h.tools.operateReference.invoke({
+				operation: "join",
+				referenceId: "orders",
+				rightReferenceId: "customers",
+				joinType: "inner",
+				on: '[{"leftField": "purchase_order_id"',
+			}),
+		);
+		expect(refusal).toBeInstanceOf(ToolInputParsingError);
+		expect(refusal.message).toContain("on");
+		expect(h.store.statements).toEqual([]);
+	});
+
+	test("a string that parses to a NON-shaped value stays itself: the zod error fires unchanged", async () => {
+		const h = await memoryHarness();
+
+		const refusal = await failureOf(() =>
+			h.tools.operateReference.invoke({
+				operation: "sample",
+				referenceId: "orders",
+				size: JSON.stringify(5),
+			}),
+		);
+		expect(refusal).toBeInstanceOf(ToolInputParsingError);
+		expect(refusal.message).toContain("size: ");
 	});
 });
 

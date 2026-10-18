@@ -63,6 +63,7 @@ import {
 	unknownTablesError,
 	withToolError,
 } from "./errors";
+import { logToolFailure } from "./failure-log";
 
 /** The payload sample's hard cap: "≤ 10-row sample" is the card's budget, per the docstring. */
 const SAMPLE_CAP = 10;
@@ -160,12 +161,16 @@ export const KPI_TOOL_NAMES = [
  * canonical parse — a local fork would drift the first time either side changes
  * (machinery, not a tool name; the name-registry pins pin names, not helpers).
  */
-export function parseToolInput<I>(schema: z.ZodType<I>, input: unknown): I {
+export function parseToolInput<I>(schema: z.ZodType<I>, input: unknown, tool?: string): I {
 	const parsed = schema.safeParse(input);
 	if (!parsed.success) {
 		const issues = parsed.error.issues
 			.map((issue) => `${issue.path.join(".")}: ${issue.message}`)
 			.join("; ");
+		// The validation seam's operator line: the model still gets the row below
+		// (it rides the error ToolMessage), and this makes the rejection visible
+		// to a live run at the moment it happens.
+		logToolFailure({ kind: "validation", tool, detail: issues });
 		throw new ToolInputParsingError(issues, { cause: parsed.error });
 	}
 	return parsed.data;
@@ -208,7 +213,7 @@ export function makeKpiTools(
 		invoke: async (raw) => {
 			// The contract is the module's: every tool validates its raw payload,
 			// even a zero-input one — a concrete key is a payload typed at the wrong tool.
-			parseToolInput(ListKpisInputSchema, raw);
+			parseToolInput(ListKpisInputSchema, raw, "list_kpis");
 			const { kpis } = await config();
 			return kpis
 				.filter((kpi) => kpi.domain === domainId)
@@ -235,7 +240,7 @@ export function makeKpiTools(
 			"sample, and the bound statement. Not domain-locked: any KPI id in the layer.",
 		schema: GetKpiInputSchema,
 		invoke: async (raw, context) => {
-			const input: GetKpiInput = parseToolInput(GetKpiInputSchema, raw);
+			const input: GetKpiInput = parseToolInput(GetKpiInputSchema, raw, "get_kpi");
 			const kpi = await kpiById(input.kpiId);
 			const values = coerceParameters(kpi, input.parameters ?? {});
 			// The binder runs before any statement exists, so its own missing-value
@@ -270,7 +275,7 @@ export function makeKpiTools(
 		description: "Column statistics of a base or derived reference (numeric moments only for numeric columns).",
 		schema: DescribeReferenceInputSchema,
 		invoke: async (raw) => {
-			const input: DescribeReferenceInput = parseToolInput(DescribeReferenceInputSchema, raw);
+			const input: DescribeReferenceInput = parseToolInput(DescribeReferenceInputSchema, raw, "describe_reference");
 			return withToolError(() =>
 				dataLayer.describe(
 					input.referenceId,
@@ -287,7 +292,7 @@ export function makeKpiTools(
 			"pass offset to page past the first rows without re-deriving anything.",
 		schema: ReadReferenceInputSchema,
 		invoke: async (raw) => {
-			const input: ReadReferenceInput = parseToolInput(ReadReferenceInputSchema, raw);
+			const input: ReadReferenceInput = parseToolInput(ReadReferenceInputSchema, raw, "read_reference");
 			const options: { limit: number; offset?: number } = { limit: Math.min(input.limit ?? sampleLimit, 100) };
 			if (input.offset !== undefined) {
 				options.offset = input.offset;
@@ -304,7 +309,7 @@ export function makeKpiTools(
 			"Input is a discriminated union on `operation`.",
 		schema: OperateInputSchema,
 		invoke: async (raw, context) => {
-			const input: OperateInput = parseToolInput(OperateInputSchema, raw);
+			const input: OperateInput = parseToolInput(OperateInputSchema, raw, "operate_reference");
 			const reference = await withToolError(() => derive(input, context?.sessionId));
 			const sample = await withToolError(() => readSample(reference.id));
 			return { operation: input.operation, reference, sample };
@@ -371,7 +376,7 @@ export function makeKpiTools(
 		description: "Every durable base reference: id, row count, provenance, and all columns with types.",
 		schema: DescribeDatabaseInputSchema,
 		invoke: async (raw) => {
-			const input: DescribeDatabaseInput = parseToolInput(DescribeDatabaseInputSchema, raw);
+			const input: DescribeDatabaseInput = parseToolInput(DescribeDatabaseInputSchema, raw, "describe_database");
 			const entries = await withToolError(() => dataLayer.catalog());
 			if (input.tables === undefined) {
 				return entries;
@@ -400,7 +405,7 @@ export function makeKpiTools(
 			description: "Run a read-only SELECT as a non-recording probe. Guarded and bound before the engine parses.",
 			schema: NativeSqlInputSchema,
 			invoke: async (raw) => {
-				const input: NativeSqlInput = parseToolInput(NativeSqlInputSchema, raw);
+				const input: NativeSqlInput = parseToolInput(NativeSqlInputSchema, raw, "sql_query");
 				// The seam's guard runs BEFORE any statement reaches the engine, and
 				// its refusal is a mapped tool row. The binding itself is the package's
 				// one binder on this path: the facade's probe re-runs both functions

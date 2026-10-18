@@ -300,6 +300,72 @@ describe("create_plot — the mapped error rows", () => {
 	});
 });
 
+describe("create_plot — the render-prop guard", () => {
+	test("a spec with NO render property is refused with a model-actionable row, not the compiler's dump", async () => {
+		const root = tempRoot();
+		const plotsDir = join(root, "plots");
+		const render = fakeRender();
+		const tool = makePlotTools({ plotsDir, getRows: scriptedRows(3), render }).createPlot;
+
+		// The production shape, verbatim: data-less handwriting with no mark.
+		await expect(
+			tool.invoke({
+				referenceId: "rev",
+				spec: { encoding: { x: { field: "month" } }, title: "T" },
+			}),
+		).rejects.toThrow(
+			/no render property[\s\S]*top-level "mark" [\s\S]*Received top-level keys: encoding, title/,
+		);
+
+		// Nothing rendered, nothing written.
+		expect(render.calls).toHaveLength(0);
+		expect(existsSync(plotsDir)).toBe(false);
+	});
+
+	test("every render-prop alternative passes the guard; an empty spec is refused too", async () => {
+		const root = tempRoot();
+		const tool = makePlotTools({
+			plotsDir: join(root, "plots"),
+			getRows: scriptedRows(3),
+			render: fakeRender(),
+		}).createPlot;
+
+		for (const prop of ["layer", "facet", "hconcat", "vconcat", "concat", "repeat"]) {
+			const spec: Record<string, unknown> = barSpec({ [prop]: [] });
+			await expect(tool.invoke({ referenceId: "rev", spec })).resolves.toBeTruthy();
+		}
+
+		await expect(tool.invoke({ referenceId: "rev", spec: {} })).rejects.toThrow(/\(none\)/);
+	});
+
+	test("the guard logs one kind=spec [tool-fail] line with a truncated preview", async () => {
+		const error = jest.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const root = tempRoot();
+			const tool = makePlotTools({
+				plotsDir: join(root, "plots"),
+				getRows: scriptedRows(3),
+				render: fakeRender(),
+			}).createPlot;
+
+			const big = "y".repeat(1000);
+			await expect(
+				tool.invoke({ referenceId: "rev", spec: { encoding: { note: big } }, title: "T" }),
+			).rejects.toThrow(/no render property/);
+
+			const lines = error.mock.calls.map((call) => call[0] as string);
+			const specLine = lines.find((line) => line.includes("kind=spec"));
+			expect(specLine).toBeDefined();
+			expect(specLine).toContain("tool=create_plot");
+			expect(specLine).toMatch(/^\[tool-fail\]/);
+			expect(specLine).toContain("…");
+			expect(specLine?.length ?? 0).toBeLessThan(450);
+		} finally {
+			error.mockRestore();
+		}
+	});
+});
+
 describe("create_plot — schema and channel discipline", () => {
 	test("the outer bag is strict: an extra key, a missing referenceId and a too-long title all fail parsing", () => {
 		// Extra key drops nothing silently — S2's tripwire.
@@ -323,22 +389,30 @@ describe("create_plot — schema and channel discipline", () => {
 		}
 	});
 
-	test("channel silence: no console.* on any surface — success or failure", async () => {
+	test("channel silence: no stdout-channel console.* — success or failure (the stderr [tool-fail] line aside)", async () => {
 		const root = tempRoot();
 		const plotsDir = join(root, "plots");
 		const tool = makePlotTools({ plotsDir, getRows: scriptedRows(3), render: fakeRender() }).createPlot;
 
-		const spies = (["log", "info", "warn", "error"] as const).map((method: keyof Console) =>
+		const spies = (["log", "info", "warn"] as const).map((method: "log" | "info" | "warn") =>
 			jest.spyOn(console, method).mockImplementation(() => {}),
 		);
+		const error = jest.spyOn(console, "error").mockImplementation(() => {});
 		try {
 			await tool.invoke({ referenceId: "rev", spec: barSpec() });
 			await expect(tool.invoke({ referenceId: "gone", spec: barSpec() })).rejects.toThrow();
 			await expect(tool.invoke({ referenceId: "rev", spec: barSpec(), extra: 1 })).rejects.toThrow();
-		} finally {
+
+			// The stdout channels stayed silent; stderr carried ONLY the sanctioned
+			// [tool-fail] lines, never a tool's own narration.
 			const total = spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
 			expect(total).toBe(0);
-			for (const spy of spies) spy.mockRestore();
+			for (const line of error.mock.calls.map((call) => call[0] as string)) {
+				expect(line.startsWith("[tool-fail] ")).toBe(true);
+			}
+			expect(error.mock.calls.length).toBeGreaterThan(0);
+		} finally {
+			for (const spy of [...spies, error]) spy.mockRestore();
 		}
 	});
 });

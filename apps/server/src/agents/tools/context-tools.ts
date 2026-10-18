@@ -74,7 +74,7 @@ export function makeContextTools(dataLayer: DataLayer): { searchCompanyContext: 
 				"through the KPI tools.",
 			schema: SearchContextInputSchema,
 			invoke: async (raw) => {
-				const input = parseToolInput(SearchContextInputSchema, raw);
+				const input = parseToolInput(SearchContextInputSchema, raw, "search_company_context");
 				let result: VectorSearchResult;
 				try {
 					// The RAW facade rejection is classified FIRST — mapToolError rewraps
