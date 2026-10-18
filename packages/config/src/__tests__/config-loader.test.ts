@@ -1001,6 +1001,42 @@ describe("conf.yaml", () => {
 		expect(conf?.llm.subagents).toEqual({ provider: "ollama", model: "llama3.2" });
 	});
 
+	it("LLM7: an optional per-role maxTokens (an integer > 0) parses and comes back", async () => {
+		const root = stageConfRoot();
+		const bounded = VALID_LLM_YAML.replace(
+			"  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n",
+			"  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n    maxTokens: 4096\n",
+		);
+		writeConf(root, `domains:\n  count: 6\n${bounded}`);
+
+		expect(new ConfigLoader(root).getConf()?.llm.orchestrator).toEqual({
+			provider: "zen",
+			model: "mimo-v2.5",
+			maxTokens: 4096,
+		});
+	});
+
+	it("maxTokens is OPTIONAL per role: a section without it is exactly today's shape", async () => {
+		// Absent = the provider's own default applies, so the pre-existing shape
+		// is unchanged — the committed fixture conf carries no maxTokens at all.
+		expect(new ConfigLoader(FIXTURES).getConf()?.llm).toEqual(VALID_LLM);
+	});
+
+	it("LLM8: a non-positive or fractional maxTokens is rejected, naming the field", async () => {
+		for (const bad of ["0", "-5", "10.5", '"4096"']) {
+			const root = stageConfRoot();
+			writeConf(
+				root,
+				`domains:\n  count: 6\n${VALID_LLM_YAML.replace(
+					"  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n",
+					`  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n    maxTokens: ${bad}\n`,
+				)}`,
+			);
+			await expect(new ConfigLoader(root).get()).rejects.toThrow(/llm\.orchestrator\.maxTokens/);
+			expect(() => new ConfigLoader(root).getConf()).toThrow(/llm\.orchestrator\.maxTokens/);
+		}
+	});
+
 	it("LLM6: an absent conf.yaml answers null, and answers nothing about the llm section", () => {
 		// The optional-side side of the contract: the schema is never reached for a
 		// file that does not exist, so `null` — not a throw about a missing section —

@@ -61,6 +61,14 @@ llm:
     # roles (its key is read the same way as the other roles, eagerly).
     provider: zen
     model: <zen-model-id>
+    # OPTIONAL per role — `maxTokens`: an upper bound (an integer > 0) on the
+    # role's completion tokens. ABSENT (this file's state) means the
+    # provider's own default applies, exactly like today. Present, the agent
+    # layer maps the one number onto each transport's own spelling:
+    #   zen    → maxTokens (ChatOpenAI)
+    #   google → maxOutputTokens (ChatGoogle)
+    #   ollama → numPredict (ChatOllama)
+    # maxTokens: 4096
 
 # OPTIONAL whole key — an opt-in. Commented out because embeddinggemma-2 must be
 # pulled on the ollama this section names before it is worth anything: present,

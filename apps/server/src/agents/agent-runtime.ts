@@ -10,8 +10,10 @@
  *
  * **`ask` is the whole output contract (v7 simplification), now streamed.**
  * One question → orchestrator → `task` → domain subagents → the plain final
- * answer. `streamRun` opens the deepagents v3 run and translates it into the
- * typed `RunEvent` series (`run-stream.ts` — the ONE deepagents-risk holder),
+ * answer. `streamRun` opens the agent's NON-TOKEN updates stream
+ * (`streamMode: "updates", subgraphs: true` — the per-token chunk
+ * materialization of the token-yielding projection is gone) and translates
+ * it into the typed `RunEvent` series (`run-stream.ts` — the ONE deepagents-risk holder),
  * and `ask` is rebuilt ON TOP of it: it consumes the stream and returns exactly
  * `run.done.answer`, so the two contracts cannot drift and either entry pays
  * ONE graph run. The REPL consumes `ask` only; the SSE transport (card 4)
@@ -257,8 +259,8 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 	});
 
 	// The runtime's ask/stream face: ONE graph run either way. `streamRun`
-	// opens the v3 run and translates it; `ask` CONSUMES that stream — exactly
-	// `run.done.answer` is returned, never a second invoke.
+	// opens the non-token updates stream and translates it; `ask` CONSUMES that
+	// stream — exactly `run.done.answer` is returned, never a second invoke.
 	const streamRun = (prompt: string, threadId?: string): AsyncIterable<RunEvent> =>
 		runEventStream(agent, prompt, threadId ?? `ask-${crypto.randomUUID()}`);
 	return {

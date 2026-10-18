@@ -39,6 +39,22 @@ export type ChatRole = keyof ConfDefinition["llm"];
 export type RoleModelConf = ConfDefinition["llm"][ChatRole];
 
 /**
+ * The OPTIONAL per-role completion bound (`llm.<role>.maxTokens`), threaded
+ * into the provider options under each transport's OWN spelling: ChatOpenAI
+ * takes `maxTokens`, ChatGoogle takes `maxOutputTokens`, ChatOllama takes
+ * `numPredict` — the one conf number, mapped once here, nowhere else.
+ */
+function providerMaxTokens(rc: RoleModelConf): { maxTokens: number } | { maxOutputTokens: number } | { numPredict: number } | Record<string, never> {
+	return rc.maxTokens === undefined
+		? {}
+		: rc.provider === "zen"
+			? { maxTokens: rc.maxTokens }
+			: rc.provider === "google"
+				? { maxOutputTokens: rc.maxTokens }
+				: { numPredict: rc.maxTokens };
+}
+
+/**
  * The conf's identity for one role — or the throw that says why there is none.
  *
  * `conf === null` is the shape `ConfigLoader.getConf()` reports for a root with
@@ -115,12 +131,13 @@ export function createChatModel(rc: RoleModelConf): BaseChatModel {
 					},
 				},
 				streamUsage: false,
+				...providerMaxTokens(rc),
 			});
 		case "google":
-			return new ChatGoogle({ model: rc.model, apiKey: envKey("GOOGLE_API_KEY") });
+			return new ChatGoogle({ model: rc.model, apiKey: envKey("GOOGLE_API_KEY"), ...providerMaxTokens(rc) });
 		case "ollama":
 			// No key: Ollama is self-hosted. Its availability is an infra question the
 			// compose stack answers, answered lazily like every other transport here.
-			return new ChatOllama({ model: rc.model });
+			return new ChatOllama({ model: rc.model, ...providerMaxTokens(rc) });
 	}
 }

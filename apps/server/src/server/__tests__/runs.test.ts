@@ -27,7 +27,13 @@ const AUTH = { authorization: `Bearer ${TOKEN}` };
 function stampedEvents(
 	runId: string,
 	threadId: string,
-	legs: [RunEvent["type"], Record<string, unknown>][],
+	/**
+	 * Leg names stay PLAIN strings, not `RunEvent["type"]`: the pump's frame
+	 * mechanics are proven against ANY shape a consumer can script — the
+	 * delta-named legs (a removed feature's shape) ride exercises of the
+	 * serialization surface only, exactly like any other payload word.
+	 */
+	legs: [string, Record<string, unknown>][],
 ): RunEvent[] {
 	return legs.map(([type, rest], index) => ({ type, runId, threadId, seq: index + 1, ...rest }) as RunEvent);
 }

@@ -1,6 +1,7 @@
 /**
  * The run stream, offline end-to-end (api-server-02): `streamRun` over the
- * REAL deepagents v3 projection stream — real graph (orchestrator, `task`
+ * REAL deepagents graph in NON-TOKEN updates mode (`streamMode: "updates",
+ * subgraphs: true` — the wedge fix) — real graph (orchestrator, `task`
  * delegation, per-domain subagents, MemorySaver), scripted `BaseChatModel`
  * fakes, no keys, no network, no console chatter.
  *
@@ -9,16 +10,21 @@
  *   terminal LAST, every event threaded, `seq` strictly increasing from 1;
  * - subagent + tool emitter attribution — the frontend never needs a second
  *   channel;
+ * - tool/subagent lifecycle derived from updates-mode deltas: `tool.start`
+ *   from a completed model step's `tool_calls`, `tool.end` from the `tools`
+ *   step's `ToolMessage`s, `subagent.start` from the orchestrator's own
+ *   `subagent_type` arg, `subagent.end` from the task `ToolMessage` — with
+ *   updates mode's accepted burstier timing;
  * - `ask()` === `run.done.answer` (ONE graph run, whichever entry);
- * - thread continuity THROUGH the v3 call shape;
- * - reasoning: graceful absence (zero events) and presence (standard
- *   reasoning content blocks — the shape the LangChain mapping delivers);
+ * - thread continuity THROUGH the stream call shape;
+ * - NO delta frames AT ALL (the removed feature): the envelope carries no
+ *   `message.delta` and no `reasoning.delta` — the full answer arrives only
+ *   through `run.done`;
  * - `run.failed` as the second legal terminal through the failure lane — from
- *   a THROWING MODEL and from a THROWING TOOL (the tool lane settles both
- *   promise lanes — `status` "error" + a rejected `output`; the translation
- *   observes the output lane unconditionally so no unhandled process
- *   rejection escapes, which Bun punishes with exit 1);
- * - a failed stream OPEN arrives inside the envelope (`run.start` then
+ *   a THROWING MODEL and from a THROWING TOOL (the tool lane's error surfaces
+ *   as an error `ToolMessage` in the tools update or as the iterator's throw;
+ *   no unhandled process rejection escapes — Bun would exit 1);
+ * - a failed stream open arrives inside the envelope (`run.start` then
  *   `run.failed`), never as an envelopeless iterator throw.
  */
 
@@ -86,14 +92,25 @@ function oneTaskThenAggregate(
 const subagentAnswers = (reply: string) => (): ScriptedTurn => reply;
 
 const ACTIVITY_TYPES: RunEvent["type"][] = [
-	"message.delta",
-	"reasoning.delta",
 	"tool.start",
 	"tool.end",
 	"subagent.start",
 	"subagent.end",
 ];
 const TERMINALS: RunEvent["type"][] = ["run.done", "run.failed"];
+
+/**
+ * The REMOVED feature's frame names, pinned as absent every case needs it:
+ * the union no longer carries them, so this list (kept as plain strings,
+ * never as RunEvent["type"] members) is the negative contract the suites
+ * check with.
+ */
+const REMOVED_FRAME_TYPES: readonly string[] = ["message.delta", "reasoning.delta"];
+
+/** The union-narrowing-safe does-this-series-never-ride-a-removed-frame check. */
+function hasRemovedFrame(events: RunEvent[]): boolean {
+	return events.some((event) => REMOVED_FRAME_TYPES.includes(event.type));
+}
 
 /** The two structural assertions every series must hold (scenarios 1 + 3). */
 function assertSeriesShape(events: RunEvent[], threadId: string): { terminal: RunEvent } {
@@ -193,6 +210,46 @@ describe("streamRun — subagent and tool emitter attribution (scenario 2)", () 
 		expect(rootToolStarts.map((event) => event.name)).toEqual(["task"]);
 	});
 
+	test("TWO parallel delegations: each task result closes its OWN subagent end (call-id pairing)", async () => {
+		const h = await agentRtHarness({
+			orchestrator: (messages: BaseMessage[]) => {
+				const last = messages[messages.length - 1];
+				if (last?.getType() !== "tool") {
+					return {
+						toolCalls: [
+							{ name: "task", args: { description: "ventas", subagent_type: "domain-comercial" }, id: "call-a" },
+							{ name: "task", args: { description: "finanzas", subagent_type: "domain-finanzas" }, id: "call-b" },
+						],
+					};
+				}
+				return { text: "cerrado con ambas" };
+			},
+			subagents: subagentAnswers("S."),
+		});
+
+		const events = await collect(streaming(h.runtime)("¿Cómo va el negocio?", "t-parallel"));
+
+		const { terminal } = assertSeriesShape(events, "t-parallel");
+		expect(terminal.type).toBe("run.done");
+
+		// Both delegations open, in the model step's own call order.
+		const starts = events.filter(isEvent("subagent.start"));
+		expect(starts.map((event) => event.name)).toEqual(["domain-comercial", "domain-finanzas"]);
+
+		// The registry holds ONLY task call ids, so the ends pair by id (not by
+		// a name check that could mis-attribute a non-task result).
+		const ends = events.filter(isEvent("subagent.end"));
+		expect(ends.map((event) => event.name)).toEqual(["domain-comercial", "domain-finanzas"]);
+		expect(ends.every((event) => event.status === "ok")).toBe(true);
+
+		// And the task tool.ends exist too — two calls, two ends at the root.
+		const taskEnds = events.filter(
+			(event): event is Extract<RunEvent, { type: "tool.end" }> =>
+				event.type === "tool.end" && event.emitter === "root",
+		);
+		expect(taskEnds.map((event) => event.callId).sort()).toEqual(["call-a", "call-b"]);
+	});
+
 	test("subagent.end precedes the terminal; a root-only run yields no subagent/tool events", async () => {
 		const h = await agentRtHarness({
 			orchestrator: (messages: BaseMessage[]): ScriptedTurn => "resposta direta",
@@ -208,17 +265,14 @@ describe("streamRun — subagent and tool emitter attribution (scenario 2)", () 
 			events.some((event) => event.type === "subagent.start" || event.type === "subagent.end"),
 		).toBe(false);
 		expect(events.some((event) => event.type === "tool.start" || event.type === "tool.end")).toBe(false);
-		// The orchestrator's direct answer arrives as message deltas — no second channel.
-		const rootText = events
-			.filter((event) => event.type === "message.delta")
-			.map((event) => (event as { text: string }).text)
-			.join("");
-		expect(rootText).toBe("resposta direta");
+		// NO delta frames exist anymore (the removed feature): the answer lives
+		// only in the run.done terminal, and nothing else carries text.
+		expect(hasRemovedFrame(events)).toBe(false);
 	});
 });
 
 describe("ask — the stream's one-answer contract (scenario 5)", () => {
-	test("ask() returns exactly what run.done.answer carries; root message deltas reconstruct it", async () => {
+	test("ask() returns exactly what run.done.answer carries; the delta frames no longer exist", async () => {
 		// Two IDENTICAL harnesses: one drained through events, one through ask().
 		const scripts = {
 			orchestrator: oneTaskThenAggregate("domain-comercial", "sub", "LA RESPUESTA FINAL"),
@@ -234,12 +288,8 @@ describe("ask — the stream's one-answer contract (scenario 5)", () => {
 		const viaAsk = await asked.runtime.ask("¿Cómo va el negocio?", "t-ask");
 
 		expect(viaAsk).toBe(viaStream);
-		// The root-only walk: the orchestrator's text deltas reconstruct the answer.
-		const rootText = events
-			.filter((event) => event.type === "message.delta")
-			.map((event) => (event as { text: string }).text)
-			.join("");
-		expect(rootText).toBe(viaStream);
+		// The removed feature, pinned at its seam: no delta frame rides the envelope.
+		expect(hasRemovedFrame(events)).toBe(false);
 	});
 });
 
@@ -277,52 +327,26 @@ describe("streamRun — thread continuity through the v3 call (scenario 7)", () 
 	});
 });
 
-describe("reasoning deltas (slice 2)", () => {
-	test("a provider without a reasoning surface streams COMPLETELY — zero reasoning.delta events", async () => {
-		const h = await agentRtHarness({
-			orchestrator: (messages: BaseMessage[]): ScriptedTurn => "respuesta sin razonamiento",
-			subagents: subagentAnswers("unused"),
-		});
-
-		const events = await collect(streaming(h.runtime)("pregunta", "t-noreason"));
-
-		const { terminal } = assertSeriesShape(events, "t-noreason");
-		expect(terminal.type).toBe("run.done");
-		expect(events.some((event) => event.type === "reasoning.delta")).toBe(false);
-	});
-
+describe("the removed delta feature — pinned at its seam", () => {
 	test(
-		"a provider that SURFACES reasoning yields reasoning.delta events sharing the text's message id," +
-			" reasoning before the same message's text",
+		"NO run emits message.delta or reasoning.delta — the provider may surface reasoning\n" +
+			"blocks (the scripted model still plays them), and the envelope still carries nothing of it",
 		async () => {
 			const h = await agentRtHarness({
-				orchestrator: (messages: BaseMessage[]): ScriptedTurn => ({
+				orchestrator: (): ScriptedTurn => ({
 					reasoning: "El periodo va bien; reviso los ingresos antes de responder.",
 					text: "Los ingresos del periodo subieron.",
 				}),
 				subagents: subagentAnswers("unused"),
 			});
 
-			const events = await collect(streaming(h.runtime)("¿Cómo fue el periodo?", "t-reason"));
+			const events = await collect(streaming(h.runtime)("¿Cómo fue el periodo?", "t-nodelta"));
 
-			const { terminal } = assertSeriesShape(events, "t-reason");
+			const { terminal } = assertSeriesShape(events, "t-nodelta");
 			expect(terminal.type).toBe("run.done");
-			// The mapped reasoning arrives; the text answer is unchanged.
-			const reasoning = events.filter((event) => event.type === "reasoning.delta") as {
-				messageId: string;
-				text: string;
-			}[];
-			const text = events.filter((event) => event.type === "message.delta") as {
-				messageId: string;
-				text: string;
-			}[];
-			expect(reasoning.length).toBeGreaterThan(0);
-			expect(text.map((event) => event.text).join("")).toBe("Los ingresos del periodo subieron.");
-			// Same message, reasoning first.
-			expect(reasoning[0]?.messageId).toBe(text[0]?.messageId);
-			expect(events.indexOf(events.find(isEvent("reasoning.delta")) as RunEvent)).toBeLessThan(
-				events.indexOf(events.find(isEvent("message.delta")) as RunEvent),
-			);
+			// THE pin: full answer in the terminal, delta frames GONE everywhere.
+			expect((terminal as { answer: string }).answer).toBe("Los ingresos del periodo subieron.");
+			expect(hasRemovedFrame(events)).toBe(false);
 		},
 	);
 });
@@ -353,8 +377,9 @@ describe("run.failed — the failure lane is the second terminal", () => {
 
 describe("run.failed — the tool lane's error never escapes the envelope", () => {
 	test(
-		"a THROWING TOOL streams an errored tool.end at its emitter, ends in exactly one run.failed," +
-			" and leaves NO unhandled process rejection (Bun would exit 1), nothing on any console channel",
+		"a THROWING TOOL fails the step before any tool.end is delivered — NO tool.end is faked," +
+			" the terminal is exactly one run.failed naming the cause," +
+			" and NO unhandled process rejection escapes (Bun would exit 1), nothing on any console channel",
 		async () => {
 			const rejections: unknown[] = [];
 			const observer = (reason: unknown) => {
@@ -380,20 +405,31 @@ describe("run.failed — the tool lane's error never escapes the envelope", () =
 				const events = await collect(streaming(h.runtime)("pregunta", "t-toolexit"));
 
 				const { terminal } = assertSeriesShape(events, "t-toolexit");
-				// The thrown tool: an errored end at its own emitter, keyed to its call.
-				const errored = events.filter(
-					(event): event is Extract<RunEvent, { type: "tool.end" }> =>
-						event.type === "tool.end" && event.status === "error",
-				);
-				expect(errored.some((event) => event.callId === "call-bad" && event.emitter === "domain-comercial")).toBe(true);
+				// Updates-mode tradeoff, stated honestly: a tool throw REJECTS the
+				// whole step before its `tools` update is ever delivered, so the
+				// errored `tool.end` the v3 promise lanes once settled CANNOT exist
+				// — and no frame is faked instead. The failure is named by the
+				// terminal (the only legal error outcome this mode can show for a
+				// thrown tool).
+				expect(
+					events.some((event) => event.type === "tool.end" && event.callId === "call-bad"),
+				).toBe(false);
 				// The run itself still ends through the ONE terminal lane.
 				expect(terminal.type).toBe("run.failed");
 				expect((terminal as { error: string }).error).toContain("kpi_que_no_existe");
 
-				// No rejected promise was left unobserved, and nothing reached a channel.
+				// No rejected promise was left unobserved: the stdout channels stayed
+				// silent, and stderr carried ONLY the sanctioned [tool-fail] lines.
 				expect(rejections).toHaveLength(0);
-				for (const channel of channels) {
+				for (const channel of ["log", "info", "debug"] as const) {
 					expect((console[channel] as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(0);
+				}
+				{
+					const errorSpy = console.error as unknown as { mock: { calls: unknown[][] } };
+					for (const call of errorSpy.mock.calls) {
+						expect(String(call[0]).startsWith("[tool-fail] ")).toBe(true);
+					}
+					expect(errorSpy.mock.calls.some((call) => String(call[0]).includes("kind=run"))).toBe(true);
 				}
 			} finally {
 				process.off("unhandledRejection", observer);
@@ -462,10 +498,19 @@ describe("the context-error shield — search_company_context fails NON-lethally
 				expect(answer).toContain("LA RESPUESTA FINAL");
 				expect(answer).toContain("Company context is not imported. Ask the operator to run: bun run db:docs:import");
 
-				// No rejected promise was left unobserved, and nothing reached a channel.
+				// No rejected promise was left unobserved: the stdout channels stayed
+				// silent, and stderr carried ONLY the sanctioned [tool-fail] lines —
+				// the shield's tool.end error IS one of them (the execution seam).
 				expect(rejections).toHaveLength(0);
-				for (const channel of channels) {
+				for (const channel of ["log", "info", "debug"] as const) {
 					expect((console[channel] as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(0);
+				}
+				{
+					const errorSpy = console.error as unknown as { mock: { calls: unknown[][] } };
+					for (const call of errorSpy.mock.calls) {
+						expect(String(call[0]).startsWith("[tool-fail] ")).toBe(true);
+					}
+					expect(errorSpy.mock.calls.some((call) => String(call[0]).includes("kind=execution"))).toBe(true);
 				}
 			} finally {
 				process.off("unhandledRejection", observer);
@@ -476,11 +521,11 @@ describe("the context-error shield — search_company_context fails NON-lethally
 });
 
 describe("run.failed — a failed stream OPEN stays inside the envelope", () => {
-	test("a runtime whose streamEvents rejects yields run.start then run.failed — no throw without events", async () => {
+	test("a runtime whose stream rejects yields run.start then run.failed — no throw without events", async () => {
 		// The stub plays the one member the keystone call needs; the shape gap is
 		// the point of the case: the open rejects BEFORE the projection exists.
 		const broken = {
-			streamEvents: (): Promise<never> => Promise.reject(new Error("o grafo não abriu")),
+			stream: (): Promise<never> => Promise.reject(new Error("o grafo não abriu")),
 		} as unknown as DeepAgent;
 
 		const events = await collect(runEventStream(broken, "pregunta", "t-openfail"));

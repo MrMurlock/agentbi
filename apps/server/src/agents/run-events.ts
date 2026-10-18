@@ -13,6 +13,13 @@
  * Exactly one terminal ends each series: `run.done` (its `answer` is what
  * `ask()` returns) or `run.failed`. There is no third terminal and no
  * progress line — the envelope IS the run's observable surface.
+ *
+ * The delta frames are GONE (locked decision): `message.delta` and
+ * `reasoning.delta` no longer exist in this envelope. The run ends in
+ * `run.done` with the full answer in one frame, and the per-token
+ * materialization they required (the streaming-wedge pathology) is not built
+ * by `run-stream.ts` at all — the tool and subagent lifecycle frames are the
+ * whole observable activity surface.
  */
 
 /** The fields every event carries, whatever its discrimination. */
@@ -27,24 +34,6 @@ export interface RunEventFields {
 
 export type RunEvent =
 	| { type: "run.start"; runId: string; seq: number; threadId: string }
-	| {
-			type: "message.delta";
-			runId: string;
-			seq: number;
-			threadId: string;
-			/** Groups every delta of one message lifecycle; reasoning deltas share it within a message. */
-			messageId: string;
-			text: string;
-	  }
-	| {
-			type: "reasoning.delta";
-			runId: string;
-			seq: number;
-			threadId: string;
-			/** The same message the text deltas belong to. */
-			messageId: string;
-			text: string;
-	  }
 	| {
 			type: "tool.start";
 			runId: string;
@@ -71,12 +60,13 @@ export type RunEvent =
 	| { type: "run.failed"; runId: string; seq: number; threadId: string; error: string };
 
 /**
- * Union-coverage helper: every member of `RunEvent` minus the sequence number,
- * distributed over the union. The translator stamps `seq` at emit time, so it
- * builds drafts and gets one picky, exhaustive construction site.
+ * Union-coverage helper: every member of `RunEvent` minus the identity and
+ * order fields (`runId` / `threadId` / `seq`) the translator stamps at emit
+ * time, distributed over the union — one picky, exhaustive construction site
+ * for the drafts each translation function builds.
  */
 export type RunEventDraft = RunEvent extends infer Event
 	? Event extends { seq: number }
-		? Omit<Event, "seq">
+		? Omit<Event, "runId" | "threadId" | "seq">
 		: never
 	: never;

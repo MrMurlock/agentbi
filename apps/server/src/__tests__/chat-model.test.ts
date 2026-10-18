@@ -156,4 +156,43 @@ describe("createChatModel — the provider map", () => {
 		process.env.OPENCODE_API_KEY = "   ";
 		expect(() => createChatModel({ provider: "zen", model: "mimo-v2.5" })).toThrow(/OPENCODE_API_KEY/);
 	});
+
+	// ---- the OPTIONAL per-role maxTokens bound, threaded per transport ----
+
+	test("a zen role's maxTokens reaches ChatOpenAI's maxTokens field", () => {
+		withKey("OPENCODE_API_KEY", "test-key");
+		const client = createChatModel({ provider: "zen", model: "mimo-v2.5", maxTokens: 4096 }) as unknown as {
+			maxTokens?: number;
+		};
+		expect(client.maxTokens).toBe(4096);
+	});
+
+	test("absent maxTokens leaves the provider default untouched on every transport", () => {
+		withKey("OPENCODE_API_KEY", "test-key");
+		withKey("GOOGLE_API_KEY", "test-key");
+		const zen = createChatModel({ provider: "zen", model: "mimo-v2.5" }) as unknown as { maxTokens?: number };
+		const google = createChatModel({ provider: "google", model: "gemini-2.5-pro" }) as unknown as {
+			// The instance fields the google transport reads at build request time.
+			params?: { maxOutputTokens?: number };
+		};
+		const ollama = createChatModel({ provider: "ollama", model: "llama3.2" }) as unknown as { numPredict?: number };
+		expect(zen.maxTokens).toBeUndefined();
+		expect(google.params?.maxOutputTokens).toBeUndefined();
+		expect(ollama.numPredict).toBeUndefined();
+	});
+
+	test("a google role's maxTokens reaches generationConfig.maxOutputTokens", () => {
+		withKey("GOOGLE_API_KEY", "test-key");
+		const client = createChatModel({ provider: "google", model: "gemini-2.5-pro", maxTokens: 2048 }) as unknown as {
+			params?: { maxOutputTokens?: number };
+		};
+		expect(client.params?.maxOutputTokens).toBe(2048);
+	});
+
+	test("an ollama role's maxTokens reaches numPredict", () => {
+		const client = createChatModel({ provider: "ollama", model: "llama3.2", maxTokens: 512 }) as unknown as {
+			numPredict?: number;
+		};
+		expect(client.numPredict).toBe(512);
+	});
 });

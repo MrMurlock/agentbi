@@ -266,6 +266,15 @@ export type EmbeddingProvider = (typeof EMBEDDING_PROVIDERS)[number];
 export const LlmRoleSchema = z.object({
 	provider: z.enum(LLM_PROVIDERS),
 	model: z.string().min(1),
+	/**
+	 * OPTIONAL: an upper bound (integer > 0) on the model's completion tokens —
+	 * a generation-bounding knob, not a behavior switch. Absent means the
+	 * provider's own default applies, exactly like today; present, the agent
+	 * layer threads it into the provider options (per-transport spelling:
+	 * `maxTokens` on ChatOpenAI/zen, `maxOutputTokens` on ChatGoogle,
+	 * `numPredict` on ChatOllama).
+	 */
+	maxTokens: z.number().int().gt(0).optional(),
 });
 export type LlmRole = z.infer<typeof LlmRoleSchema>;
 
