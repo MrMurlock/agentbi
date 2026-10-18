@@ -25,7 +25,7 @@
  *
  * **The cap contract**: the getter is called with `limit = cap + 1` and the
  * returned TOTAL `rowCount` is checked — above 5,000 is a mapped error naming
- * the cap and the remedy (aggregate/filter via `operate_reference` into a
+ * the cap and the remedy (aggregate/filter via `filter_reference` / `aggregate_reference` into a
  * derived reference and plot that), never a silent truncation. An empty
  * reference is its own row: there is nothing to plot.
  *
@@ -155,7 +155,7 @@ export async function compileSpecToSvg(spec: Record<string, unknown>): Promise<s
 function overCapError(referenceId: string, rowCount: number): ToolSurfaceError {
 	return new ToolSurfaceError(
 		`Reference '${referenceId}' has ${rowCount} rows, above the plot cap of ${PLOT_ROW_CAP}. ` +
-			"Do not plot the raw series: aggregate or filter it via operate_reference into a " +
+			"Do not plot the raw series: aggregate or filter it via filter_reference / aggregate_reference into a " +
 			"smaller derived reference and plot that.",
 	);
 }

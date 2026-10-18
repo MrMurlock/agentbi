@@ -59,7 +59,7 @@ describe("readThreadMessages — the mapping's contract", () => {
 	test("a ToolMessage surfaces as role 'tool': toolCallId, toolName, status 'ok', string content verbatim", async () => {
 		const saver = fakeSaver([
 			new ToolMessage({ name: "get_kpi", tool_call_id: "call-1", content: '{"rows": 4}' }),
-			new ToolMessage({ name: "operate_reference", tool_call_id: "call-2", content: ["un", "texto"] as unknown as string, status: "success" }),
+			new ToolMessage({ name: "filter_reference", tool_call_id: "call-2", content: ["un", "texto"] as unknown as string, status: "success" }),
 		]);
 		const messages = await readThreadMessages(saver, "t");
 		expect(messages.map((m) => m.role)).toEqual(["tool", "tool"]);

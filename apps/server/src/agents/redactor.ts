@@ -2,7 +2,7 @@
  * The redactor: the runtime's first WRITER, born outside the domain registry
  * (`domain-subagents.ts` is one SubAgent per domain and stays exactly that;
  * the redactor is not a domain, so it carries no `DOMAIN_TOOL_NAMES`
- * membership and the eight-tool registry never hears of it).
+ * membership and eleven-tool registry never hears of it).
  *
  * **The spec is one composition bag** — name, Spanish description, the BOUND
  * report-writer prompt, the single adapted tool, the skills group, and the

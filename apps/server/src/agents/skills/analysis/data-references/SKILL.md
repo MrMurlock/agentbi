@@ -26,7 +26,7 @@ salidas:
 ## 1. Descubrir los ids de referencia
 
 - **Base (durables):** `describe_database` lista cada base con `id`, `rowCount`, sus columnas (`name`, `type`) y su procedencia.
-- **Derivadas:** `get_kpi` y `operate_reference` DEVUELVEN una referencia nueva en su campo `reference` (id, rowCount y columnas) junto a una vista previa de ≤ 10 filas. Los ids NO salen de `list_kpis`: esa herramienta solo entrega definiciones de KPI.
+- **Derivadas:** `get_kpi` y las herramientas de derivación DEVUELVEN una referencia nueva en su campo `reference` (id, rowCount y columnas) junto a una vista previa de ≤ 10 filas. Los ids NO salen de `list_kpis`: esa herramienta solo entrega definiciones de KPI.
 
 ## 2. describe_reference ANTES de operar
 
@@ -40,15 +40,15 @@ Guía de lectura: los tipos deciden qué verbos cuadran (fechas → filtro por r
 
 Devuelve filas en el orden original: `limit` por defecto 10, tope 100; `offset` pagina más allá de las primeras filas sin re-derivar nada.
 
-## 4. operate_reference — la operación decide el resto (unión discriminada)
+## 4. Las cuatro herramientas de derivación (esquemas planos, sin unión)
 
-- **filter:** `conditions` (al menos una: `field`, `operator`, `value`). Operadores válidos: eq, ne, gt, gte, lt, lte, in, notIn, contains, startsWith, endsWith. Derivación completa, sin tope de filas.
-- **aggregate:** produce UNA fila por grupo (un agregado, no datos crudos): `aggregations` obligatorio (`field: "*"` solo bajo `count`), `groupBy` y `orderBy` opcionales, `limit` como tope de salida ≤ 1000.
-- **join:** cruza dos referencias: `rightReferenceId`, `joinType` (inner/left/right/full), `on` (pares `leftField`/`rightField`). Sin tope de filas.
-- **sample:** `size` selección ≤ 10000 — SOLO define cuántas filas se eligen de la referencia, no lo que la herramienta entrega; con `method` (random/first/last — `last` para la cola) y `seed` opcional.
-- **Lo que la herramienta devuelve SIEMPRE:** `{operation, reference, sample}` = un id nuevo y una vista previa de ≤ 10 filas; nunca entrega las 10000 filas del sample ni todas las filas de un join. Para ver más de la derivada usa `read_reference` u opera encima la siguiente derivación.
+- **filter_reference:** `conditions` (al menos una: `field`, `operator`, `value`). Operadores válidos: eq, ne, gt, gte, lt, lte, in, notIn, contains, startsWith, endsWith. Derivación completa, sin tope de filas. Ejemplo: `filter_reference({ referenceId: "orders", conditions: [{ field: "region", operator: "eq", value: "south" }] })`.
+- **aggregate_reference:** produce UNA fila por grupo (un agregado, no datos crudos): `aggregations` obligatorio (`field: "*"` solo bajo `count`), `groupBy` y `orderBy` opcionales, `limit` como tope de salida ≤ 1000. Ejemplo: `aggregate_reference({ referenceId: "orders", groupBy: ["region"], aggregations: { revenue: { fn: "sum", field: "amount" } } })`.
+- **join_reference:** cruza dos referencias: `rightReferenceId`, `joinType` (inner/left/right/full), `on` (pares `leftField`/`rightField`). Sin tope de filas. Ejemplo: `join_reference({ referenceId: "orders", rightReferenceId: "customers", joinType: "inner", on: [{ leftField: "order_id", rightField: "order_id" }] })`.
+- **sample_reference:** `size` selección ≤ 10000 — SOLO define cuántas filas se eligen de la referencia, no lo que la herramienta entrega; con `method` (random/first/last — `last` para la cola) y `seed` opcional. Ejemplo: `sample_reference({ referenceId: "orders", size: 5, method: "random", seed: 7 })`.
+- **Lo que DEVUELVEN SIEMPRE:** `{operation, reference, sample}` = un id nuevo y una vista previa de ≤ 10 filas; nunca entrega las 10000 filas del sample ni todas las filas de un join. Para ver más de la derivada usa `read_reference` u opera encima la siguiente derivación.
 - Sin `seed`, invocaciones idénticas colapsan en la MISMA referencia; con `seed` distinto se deriva otra referencia. Repetir la misma derivación no cuesta nada nuevo.
-- Otro corte sobre datos ya derivados se hace encadenando `operate_reference` sobre la derivada existente, no repitiendo `get_kpi` con el mismo KPI.
+- Otro corte sobre datos ya derivados se hace encadenando la herramienta de derivación sobre la derivada existente, no repitiendo `get_kpi` con el mismo KPI.
 
 ## 5. Entregar la evidencia
 

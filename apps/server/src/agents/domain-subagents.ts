@@ -3,7 +3,7 @@
  *
  * **The tools are the S2 KPI surface plus the rag-s4 document-search tool and
  * the plot tool, scoped by the registry rather than by filtering.** Every
- * subagent's tool records are mapped over `DOMAIN_TOOL_NAMES`: the six KPI tools
+ * subagent's tool records are mapped over `DOMAIN_TOOL_NAMES`: the nine KPI tools
  * unlocked across the whole layer, `list_kpis` bound to ITS domain
  * (`makeListKpis(domain.id)` — the only domain-scoped tool), `search_company_context`
  * from its own factory, and `create_plot` likewise. The toolByName map is
@@ -35,9 +35,12 @@ import type { SubAgent } from "deepagents";
 import { subagentPrompt } from "./prompts-binding";
 
 /**
- * The EIGHT tool names a domain subagent must carry — `kpi-tools` names the six
- * KPI tools, rag-s4 adds `search_company_context` to the registry constant, and
- * rag-s6's plot slice adds the eighth (`create_plot`, from its own factory).
+ * The ELEVEN tool names a domain subagent must carry — the nine names of the
+ * KPI tool surface (the four flat derivation tools `filter_reference`,
+ * `aggregate_reference`, `join_reference`, `sample_reference` replaced the
+ * former merged `operate_reference` union), rag-s4 adds `search_company_context`
+ * to the registry constant, and rag-s6's plot slice adds the last
+ * (`create_plot`, from its own factory).
  */
 export const DOMAIN_TOOL_NAMES = [...KPI_TOOL_NAMES, "search_company_context", "create_plot"] as const;
 
@@ -84,7 +87,7 @@ export function asLangChainTool(record: KpiTool): unknown {
  * S2 invariants), and the `allowNativeSql` seam is governed here exactly as it
  * is at construction: `false` (default) is absence, not refusal.
  *
- * `plotsDir` is the eighth tool's REQUIRED path (compiled, like `reportsDir`),
+ * `plotsDir` is the plot tool's REQUIRED path (compiled, like `reportsDir`),
  * and `skills` is a plain optional pass-through (the group decision is the
  * caller's, this file never names a deepagents-relative path): every spec
  * carries it so its `SkillsMiddleware` exists at all —
@@ -98,7 +101,7 @@ export async function buildDomainSubagentSpecs(
 	dataLayer: DataLayer,
 	model: SubAgent["model"],
 	options: MakeKpiToolsOptions = {},
-	/** The resolved plots dir the eighth tool writes into — required, like `reportsDir` for the redactor. */
+	/** The resolved plots dir the plot tool writes into — required, like `reportsDir` for the redactor. */
 	plotsDir: string,
 	/** One group of deepagents-relative skill sources; the S5 pass-through positional. */
 	skills?: readonly string[],
@@ -143,7 +146,10 @@ export async function buildDomainSubagentSpecs(
 			get_kpi: shared.getKpi,
 			describe_reference: shared.describeReference,
 			read_reference: shared.readReference,
-			operate_reference: shared.operateReference,
+			filter_reference: shared.filterReference,
+			aggregate_reference: shared.aggregateReference,
+			join_reference: shared.joinReference,
+			sample_reference: shared.sampleReference,
 			describe_database: shared.describeDatabase,
 			search_company_context: sharedContext.searchCompanyContext,
 			create_plot: sharedPlots.createPlot,

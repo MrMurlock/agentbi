@@ -1,6 +1,10 @@
 /**
- * The reference-native KPI tool surface: six read-only, catalog-native tools the
- * agent runtime will carry (S3), typed as local records this file owns.
+ * The reference-native KPI tool surface: read-only, catalog-native tools the
+ * agent runtime will carry (S3), typed as local records this file owns. The
+ * four derivation tools (`filter_reference`, `aggregate_reference`,
+ * `join_reference`, `sample_reference`) replaced the former merged
+ * `operate_reference` union; they dispatch verbatim to `dataLayer.filter`,
+ * `aggregate`, `join` and `sample`.
  *
  * **Read-only is structural, not a promise**: the only `dataLayer` calls made
  * here are `query`, `filter`, `aggregate`, `join`, `sample`, `read`, `describe`
@@ -50,8 +54,15 @@ import {
 	ListKpisInputSchema,
 	type NativeSqlInput,
 	NativeSqlInputSchema,
-	type OperateInput,
-	OperateInputSchema,
+	type FilterToolInput,
+	FilterToolInputSchema,
+	type AggregateToolInput,
+	AggregateToolInputSchema,
+	type JoinToolInput,
+	JoinToolInputSchema,
+	type SampleToolInput,
+	SampleToolInputSchema,
+	type OperationName,
 	type ReadReferenceInput,
 	ReadReferenceInputSchema,
 } from "./op-schemas";
@@ -123,9 +134,9 @@ export interface KpiQueryResult {
 	kpiId: string;
 }
 
-/** `operate_reference`'s payload: which operation ran, its derived reference, its sample. */
+/** A derivation tool's payload: which operation ran, its derived reference, its sample. */
 export interface OperationToolResult {
-	operation: OperateInput["operation"];
+	operation: OperationName;
 	reference: DataReference;
 	sample: Record<string, unknown>[];
 }
@@ -136,19 +147,25 @@ export interface KpiTools {
 	getKpi: KpiTool<KpiQueryResult>;
 	describeReference: KpiTool<unknown>;
 	readReference: KpiTool<unknown>;
-	operateReference: KpiTool<OperationToolResult>;
+	filterReference: KpiTool<OperationToolResult>;
+	aggregateReference: KpiTool<OperationToolResult>;
+	joinReference: KpiTool<OperationToolResult>;
+	sampleReference: KpiTool<OperationToolResult>;
 	describeDatabase: KpiTool<unknown>;
 	/** Present only under `allowNativeSql: true` — the guarded native-SQL seam. */
 	nativeSql?: KpiTool<unknown>;
 }
 
-/** The names of the six always-present tools, in registration order. */
+/** The names of the nine always-present tools, in registration order. */
 export const KPI_TOOL_NAMES = [
 	"list_kpis",
 	"get_kpi",
 	"describe_reference",
 	"read_reference",
-	"operate_reference",
+	"filter_reference",
+	"aggregate_reference",
+	"join_reference",
+	"sample_reference",
 	"describe_database",
 ] as const;
 
@@ -302,74 +319,130 @@ export function makeKpiTools(
 		},
 	};
 
-	const operateReference: KpiTool<OperationToolResult> = {
-		name: "operate_reference",
+	/**
+	 * The shared routing of the four derivation tools' failures: the relation
+	 * first — an unknown reference is the gone-reference row regardless of the
+	 * operation that tripped on it, so a double fault (sum('*') over a gone
+	 * reference) never emits the wrong row — then the aggregate-only star
+	 * pre-hint, then the verbatim relay. The star detector is the aggregate
+	 * tool's argument: the hint moves with `aggregate_reference` (the union
+	 * tool's single description is redistributed).
+	 */
+	function routeDerivationError(error: unknown, starNonCount = false): never {
+		if (error instanceof UnknownReferenceError) {
+			throw mapToolError(error);
+		}
+		if (starNonCount) {
+			throw starAggregationError(error);
+		}
+		throw mapToolError(error);
+	}
+
+	/**
+	 * The one tool-authored pre-hint, aggregate-only: a star under a non-count
+	 * aggregate is not defined, and the tool saw the input, so it may say so —
+	 * without ever claiming a column type, which the kernel never computed.
+	 */
+	const starNonCountAggregate = (aggregations: Record<string, { fn: string; field: string }>): boolean =>
+		Object.values(aggregations).some((spec) => spec.field === "*" && spec.fn !== "count");
+
+	/**
+	 * The derivation + sample read of one operation tool: result shape
+	 * `{ operation, reference, sample }` — the skills doc's teaching verbatim.
+	 */
+	async function deriveAndSample(
+		operation: OperationName,
+		derive: () => Promise<DataReference>,
+	): Promise<OperationToolResult> {
+		let reference: DataReference;
+		try {
+			reference = await derive();
+		} catch (error) {
+			routeDerivationError(error);
+		}
+		const sample = await withToolError(() => readSample(reference.id));
+		return { operation, reference, sample };
+	}
+
+	const filterReference: KpiTool<OperationToolResult> = {
+		name: "filter_reference",
 		description:
-			"Derive a reference from another: filter, aggregate, join, or sample. " +
-			"Input is a discriminated union on `operation`.",
-		schema: OperateInputSchema,
+			"Deriva una referencia filtrada de otra (sin tope de filas; la derivada viaja en `reference` con una vista previa). " +
+			'Ejemplo: filter_reference({ referenceId: "orders", conditions: [{ field: "region", operator: "eq", value: "south" }] }).',
+		schema: FilterToolInputSchema,
 		invoke: async (raw, context) => {
-			const input: OperateInput = parseToolInput(OperateInputSchema, raw, "operate_reference");
-			const reference = await withToolError(() => derive(input, context?.sessionId));
-			const sample = await withToolError(() => readSample(reference.id));
-			return { operation: input.operation, reference, sample };
+			const input: FilterToolInput = parseToolInput(FilterToolInputSchema, raw, "filter_reference");
+			return deriveAndSample(
+				"filter",
+				() => dataLayer.filter(input.referenceId, input.conditions, { session: context?.sessionId }),
+			);
 		},
 	};
 
-	/** The merged tool's single dispatch choke point; joins pass both operands through. */
-	async function derive(input: OperateInput, sessionKey?: string): Promise<DataReference> {
-		try {
-			switch (input.operation) {
-				case "filter":
-					return await dataLayer.filter(input.referenceId, input.conditions, { session: sessionKey });
-				case "aggregate":
-					return await dataLayer.aggregate(
-						input.referenceId,
-						{
-							groupBy: input.groupBy,
-							aggregations: input.aggregations,
-							orderBy: input.orderBy,
-							limit: input.limit,
-						},
-						{ session: sessionKey },
-					);
-				case "join":
-					return await dataLayer.join(
+	const aggregateReference: KpiTool<OperationToolResult> = {
+		name: "aggregate_reference",
+		description:
+			"Agrega una referencia en UNA fila por grupo (un agregado, no datos crudos). `field: \"*\"` solo bajo `count`. " +
+			'Ejemplo: aggregate_reference({ referenceId: "orders", groupBy: ["region"], aggregations: { revenue: { fn: "sum", field: "amount" } } }).',
+		schema: AggregateToolInputSchema,
+		invoke: async (raw, context) => {
+			const input: AggregateToolInput = parseToolInput(AggregateToolInputSchema, raw, "aggregate_reference");
+			let reference: DataReference;
+			try {
+				reference = await dataLayer.aggregate(
+					input.referenceId,
+					{
+						groupBy: input.groupBy,
+						aggregations: input.aggregations,
+						orderBy: input.orderBy,
+						limit: input.limit,
+					},
+					{ session: context?.sessionId },
+				);
+			} catch (error) {
+				routeDerivationError(error, starNonCountAggregate(input.aggregations));
+			}
+			const sample = await withToolError(() => readSample(reference.id));
+			return { operation: "aggregate", reference, sample };
+		},
+	};
+
+	const joinReference: KpiTool<OperationToolResult> = {
+		name: "join_reference",
+		description:
+			"Cruza dos referencias (`rightReferenceId`, `joinType`, pares `on`). " +
+			'Ejemplo: join_reference({ referenceId: "orders", rightReferenceId: "customers", joinType: "inner", on: [{ leftField: "order_id", rightField: "order_id" }] }).',
+		schema: JoinToolInputSchema,
+		invoke: async (raw, context) => {
+			const input: JoinToolInput = parseToolInput(JoinToolInputSchema, raw, "join_reference");
+			return deriveAndSample(
+				"join",
+				() =>
+					dataLayer.join(
 						input.referenceId,
 						input.rightReferenceId,
 						{ joinType: input.joinType, on: input.on },
-						{ session: sessionKey },
-					);
-				case "sample":
-					return await dataLayer.sample(
-						input.referenceId,
-						{ size: input.size, method: input.method, seed: input.seed },
-						{ session: sessionKey },
-					);
-				default:
-					input satisfies never;
-					throw mapToolError("unreachable: operation union is exhausted");
-			}
-		} catch (error) {
-			// Route the relation first: an unknown reference is the gone-reference
-			// row regardless of the operation that tripped on it, so a double fault
-			// (sum('*') over a gone reference) never emits the wrong row.
-			if (error instanceof UnknownReferenceError) {
-				throw mapToolError(error);
-			}
-			// The one tool-authored pre-hint: a star under a non-count aggregate is
-			// not defined, and the tool saw the input, so it may say so — without
-			// ever claiming a column type, which the kernel never computed. The
-			// engine's own binder message relays verbatim either way.
-			const starNonCount =
-				input.operation === "aggregate" &&
-				Object.values(input.aggregations).some((spec) => spec.field === "*" && spec.fn !== "count");
-			if (starNonCount) {
-				throw starAggregationError(error);
-			}
-			throw mapToolError(error);
-		}
-	}
+						{ session: context?.sessionId },
+					),
+			);
+		},
+	};
+
+	const sampleReference: KpiTool<OperationToolResult> = {
+		name: "sample_reference",
+		description:
+			"Selección de ≤ 10000 filas de una referencia (define CUÁNTAS filas se eligen, no cuántas entrega la herramienta; " +
+			"la derivada viaja en `reference` con una vista previa). " +
+			"Ejemplo: sample_reference({ referenceId: \"orders\", size: 5, method: \"random\", seed: 7 }).",
+		schema: SampleToolInputSchema,
+		invoke: async (raw, context) => {
+			const input: SampleToolInput = parseToolInput(SampleToolInputSchema, raw, "sample_reference");
+			return deriveAndSample(
+				"sample",
+				() => dataLayer.sample(input.referenceId, { size: input.size, method: input.method, seed: input.seed }, { session: context?.sessionId }),
+			);
+		},
+	};
 
 	const describeDatabase: KpiTool<unknown> = {
 		name: "describe_database",
@@ -395,7 +468,10 @@ export function makeKpiTools(
 		getKpi,
 		describeReference,
 		readReference,
-		operateReference,
+		filterReference,
+		aggregateReference,
+		joinReference,
+		sampleReference,
 		describeDatabase,
 	};
 

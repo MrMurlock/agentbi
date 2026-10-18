@@ -211,7 +211,7 @@ test("over the cap: a total rowCount above 5000 is a mapped error naming cap and
 	const tool = makePlotTools({ plotsDir, getRows, render }).createPlot;
 
 	await expect(tool.invoke({ referenceId: "rev", spec: barSpec(), title: "demasiado" })).rejects.toThrow(
-		/above the plot cap of 5000[\s\S]*operate_reference[\s\S]*derived reference and plot that/,
+		/above the plot cap of 5000[\s\S]*filter_reference[\s\S]*aggregate_reference[\s\S]*derived reference and plot that/,
 	);
 
 	// The cap contract's READ half, pinned on the getter: the tool asked for

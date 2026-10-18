@@ -28,7 +28,7 @@ Non-analysts cannot query operational systems directly, and an LLM writing arbit
 - Autonomous KPI generation: data context (relations, columns, statistics, observed value sets), LLM proposal per domain, execution-validated against the real data, targeted retry on the engine's own error text, committed through `ConfigLoader.write` (`packages/kpi-generator`). See `docs/adr/0004` (superseded) and `docs/research/server-adoption-blockers.md`.
 - Configuration infrastructure: YAML layout reader/writer, zod validation, SQL syntax validation, explicit visualization types only (no auto-recommendation).
 - Data layer (`packages/data-integration`): DuckDB (structured) + ChromaDB (documents) with a reference-based API.
-- Agent orchestration via deepagents/LangGraph — **delivered**: the deepagents orchestrator, one subagent per catalogue domain keyed over the registry constant, and the redactor. **KPI query tooling is built and live:** the reference-native surface (`get_kpi`, `describe_reference`, `read_reference`, `operate_reference`, `describe_database`, `list_kpis`, plus `search_company_context` and the redactor's `write_report`) executes through validated parameter binding.
+- Agent orchestration via deepagents/LangGraph — **delivered**: the deepagents orchestrator, one subagent per catalogue domain keyed over the registry constant, and the redactor. **KPI query tooling is built and live:** the reference-native surface (`get_kpi`, `describe_reference`, `read_reference`, `filter_reference`, `aggregate_reference`, `join_reference`, `sample_reference`, `describe_database`, `list_kpis`, plus `search_company_context` and the redactor's `write_report`) executes through validated parameter binding.
 - Report layer: Executive (5 windows), Anomaly, and Analysis reports per the KPI×report design in `docs (deprecated)/kpi.md`.
 - Observability infra (otel-collector, Zipkin) and local LLM serving (Ollama).
 
@@ -65,7 +65,7 @@ Working prototype / thesis iteration. The metric layer is a two-package subsyste
 ## Current priorities
 
 - The two acceptance-bar questions generation cannot decide for itself remain: whether any check for the wrong-subset filter is worth adding, and how the query surface constrains parameters toward the data's real range.
-- Milestones 8–9: visualization services and Hono API routes. The earlier milestones on this list are delivered — the KPI tool surface (agent-runtime-s2, `8cbb589`), aggregation tooling over dataset references (the surface's `operate_reference`), and subagent tool/prompt generation + registration with deepagents (agent-runtime-s3, `1d32acf`).
+- Milestones 8–9: visualization services and Hono API routes. The earlier milestones on this list are delivered — the KPI tool surface (agent-runtime-s2, `8cbb589`), aggregation tooling over dataset references (now the four flat derivation tools of the tool-surface swap), and subagent tool/prompt generation + registration with deepagents (agent-runtime-s3, `1d32acf`).
 - Housekeeping: migrate `biome.json` (1.9.4 keys on a 2.5.8 CLI — nothing is currently linted or format-checked), and delete the vacuous `@/*` alias from `packages/data-integration/tsconfig.json`.
 
 ## Related documentation

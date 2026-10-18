@@ -122,7 +122,7 @@ describe("skills content — the data-references skill teaches the pinned cap nu
 		// discover: ids come from describe_database + the reference field the KPI
 		// tools RETURN, never from list_kpis.
 		expect(body).toContain("Los ids NO salen de `list_kpis`");
-		expect(body).toContain("`get_kpi` y `operate_reference` DEVUELVEN");
+		expect(body).toContain("`get_kpi` y las herramientas de derivación DEVUELVEN");
 		// read_reference: default 10, explicit reachable to 100, offset pages.
 		expect(body).toContain("por defecto 10, tope 100");
 		expect(body).toContain("`offset` pagina");

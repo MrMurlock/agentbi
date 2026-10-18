@@ -1,6 +1,12 @@
 /**
  * The model-visible input schemas for the KPI tool surface.
  *
+ * **Four flat operation schemas, no top-level union.** The former
+ * `operate_reference` discriminated union is replaced by
+ * `filter_reference` / `aggregate_reference` / `join_reference` / `sample_reference`:
+ * plain object schemas — no top-level `oneOf` anywhere — so a model cannot
+ * invent wrapper keys for one merged bag.
+ *
  * **Kernel types mirrored verbatim, small subset.** Every schema below is the
  * zod image of `packages/data-integration`'s own operation input — the field
  * names, the operator vocabularies and the value shapes are copied, never
@@ -9,20 +15,20 @@
  * re-derivable from the kernel types: per-condition `or` groups, limits above
  * 1000, sample sizes above 10 000, any SQL-shaped input (that is the
  * `allowNativeSql` seam), `where`/`sort` on `read_reference` (the aggregation
- * vocabulary lives in `operate_reference`), and the facade's input plumbing
+ * vocabulary lives in the four operation tools), and the facade's input plumbing
  * (`alias` inside an aggregation stays caller-owned — the tool aliases by the
  * record key).
  *
  * The mirror's one deliberate ADDITION: `read_reference.offset` (kernel
  * `ReadOptions.offset`) is now exposed, so the model can page to later rows
- * instead of seeing only the first N — kernel paging plus `operate_reference`'s
- * `sample method:"last"` close the reach-the-tail hole together.
+ * instead of seeing only the first N — kernel paging plus `sample_reference`'s
+ * `method:"last"` close the reach-the-tail hole together.
  *
  * `strict()` everywhere: an operation the kernel could not express must not
  * reach the tool as a silently-dropped extra field.
  *
  * **JSON-string tolerance on the shaped arguments — JSON-schema-VISIBLE only.** Production failure, verbatim:
- * the model invoked `operate_reference` with `on: "[{\"leftField\": …, \"rightField\": …}]"`
+ * the model invoked the join tool with `on: "[{\"leftField\": …, \"rightField\": …}]"`
  * — the ARRAY as one JSON STRING. Models routinely stringify nested arguments,
  * so the array/object-shaped fields below unwrap a string that parses to a
  * shaped value. WRAPPING MUST STAY JSON-SCHEMA-VISIBLE — `z.preprocess` is NOT
@@ -155,51 +161,55 @@ const aggregationSpec = z
 	})
 	.strict();
 
-export const OperateInputSchema = z.discriminatedUnion("operation", [
-	z
-		.object({
-			operation: z.literal("filter"),
-			referenceId: z.string().min(1),
-			conditions: shaped(z.array(FilterConditionSchema).min(1)),
-		})
-		.strict(),
-	z
-		.object({
-			operation: z.literal("aggregate"),
-			referenceId: z.string().min(1),
-			groupBy: shaped(z.array(z.string().min(1))).optional(),
-			aggregations: shaped(z.record(z.string(), aggregationSpec)),
-			orderBy: shaped(z.array(z.object({ field: z.string().min(1), direction: z.enum(["asc", "desc"]) }))).optional(),
-			limit: z.number().int().min(1).max(1000).optional(),
-		})
-		.strict(),
-	z
-		.object({
-			operation: z.literal("join"),
-			referenceId: z.string().min(1),
-			rightReferenceId: z.string().min(1),
-			joinType: z.enum(["inner", "left", "right", "full"]),
-			on: shaped(z.array(z.object({ leftField: z.string().min(1), rightField: z.string().min(1) })).min(1)),
-		})
-		.strict(),
-	z
-		.object({
-			operation: z.literal("sample"),
-			referenceId: z.string().min(1),
-			size: z.number().int().min(1).max(10_000),
-			method: z.enum(["random", "first", "last"]).optional(),
-			seed: z
-				.number()
-				.int()
-				.optional()
-				.describe(
-					"omitting it collapses unseeded calls onto one reference by the deterministic-id contract (spec AD-5); " +
-						"provided → a different id per seed",
-				),
-		})
-		.strict(),
-]);
-export type OperateInput = z.infer<typeof OperateInputSchema>;
+/** The literal the result carries back beside `{ reference, sample }` — the skills doc's teaching stays verbatim. */
+export type OperationName = "filter" | "aggregate" | "join" | "sample";
+
+export const FilterToolInputSchema = z
+	.object({
+		referenceId: z.string().min(1),
+		conditions: shaped(z.array(FilterConditionSchema).min(1)),
+	})
+	.strict();
+export type FilterToolInput = z.infer<typeof FilterToolInputSchema>;
+
+export const AggregateToolInputSchema = z
+	.object({
+		referenceId: z.string().min(1),
+		groupBy: shaped(z.array(z.string().min(1))).optional(),
+		aggregations: shaped(z.record(z.string(), aggregationSpec)),
+		orderBy: shaped(z.array(z.object({ field: z.string().min(1), direction: z.enum(["asc", "desc"]) }))).optional(),
+		limit: z.number().int().min(1).max(1000).optional(),
+	})
+	.strict();
+export type AggregateToolInput = z.infer<typeof AggregateToolInputSchema>;
+
+export const JoinToolInputSchema = z
+	.object({
+		referenceId: z.string().min(1),
+		rightReferenceId: z.string().min(1),
+		joinType: z.enum(["inner", "left", "right", "full"]),
+		on: shaped(z.array(z.object({ leftField: z.string().min(1), rightField: z.string().min(1) })).min(1)),
+	})
+	.strict();
+export type JoinToolInput = z.infer<typeof JoinToolInputSchema>;
+
+export const SampleToolInputSchema = z
+	.object({
+		referenceId: z.string().min(1),
+		size: z.number().int().min(1).max(10_000),
+		method: z.enum(["random", "first", "last"]).optional(),
+		seed: z
+			.number()
+			.int()
+			.optional()
+			.describe(
+				"omitting it collapses unseeded calls onto one reference by the deterministic-id contract (spec AD-5); " +
+					"provided → a different id per seed",
+			),
+	})
+	.strict();
+export type SampleToolInput = z.infer<typeof SampleToolInputSchema>;
+
 
 export const GetKpiInputSchema = z
 	.object({

@@ -21,7 +21,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import { type ConfigLoader, type KPIDefinition, ConfigLoader as Loader } from "config";
 import { DataIntegration, MemoryStructuredStore } from "data-integration";
 import { KPI_TOOL_NAMES, makeKpiTools, type KpiTools } from "../kpi-tools";
-import { OperateInputSchema } from "../op-schemas";
+import { AggregateToolInputSchema, FilterToolInputSchema, JoinToolInputSchema, SampleToolInputSchema } from "../op-schemas";
 import { ToolInputParsingError, ToolSurfaceError } from "../errors";
 import { z } from "zod";
 
@@ -254,16 +254,19 @@ async function failureOf(call: () => Promise<unknown>): Promise<ToolSurfaceError
 }
 
 describe("tool registration exactness", () => {
-	test("allowNativeSql=false (default): exactly the six tools, nothing else", async () => {
+	test("allowNativeSql=false (default): exactly the nine tools, nothing else", async () => {
 		const h = await memoryHarness();
 		const keys = Object.keys(h.tools).sort();
 		expect(keys).toEqual([
+			"aggregateReference",
 			"describeDatabase",
 			"describeReference",
+			"filterReference",
 			"getKpi",
+			"joinReference",
 			"makeListKpis",
-			"operateReference",
 			"readReference",
+			"sampleReference",
 		]);
 		// The named surface, in order: the list tool arrives via its factory only.
 		expect(KPI_TOOL_NAMES).toEqual([
@@ -271,7 +274,10 @@ describe("tool registration exactness", () => {
 			"get_kpi",
 			"describe_reference",
 			"read_reference",
-			"operate_reference",
+			"filter_reference",
+			"aggregate_reference",
+			"join_reference",
+			"sample_reference",
 			"describe_database",
 		]);
 
@@ -279,18 +285,21 @@ describe("tool registration exactness", () => {
 		expect(bound.name).toBe("list_kpis");
 	});
 
-	test("allowNativeSql=true: the seam registers as a seventh, guarded tool", async () => {
+	test("allowNativeSql=true: the seam registers as a tenth tool surface record, guarded", async () => {
 		const h = await memoryHarness({ allowNativeSql: true });
 
 		const keys = Object.keys(h.tools).sort();
 		expect(keys).toEqual([
+			"aggregateReference",
 			"describeDatabase",
 			"describeReference",
+			"filterReference",
 			"getKpi",
+			"joinReference",
 			"makeListKpis",
 			"nativeSql",
-			"operateReference",
 			"readReference",
+			"sampleReference",
 		]);
 		expect(h.tools.nativeSql?.name).toBe("sql_query");
 
@@ -512,7 +521,7 @@ describe("per-invoke session booking (no construction-time session)", () => {
 	});
 });
 
-describe("operate_reference — the merged dispatch", () => {
+describe("the derivation tools — flat dispatch", () => {
 	/** AC 3: the right facade call with the per-invoke `{ session }` — witnessed through a spy, join with two operands. */
 	test("each operation dispatches to the right facade call with the option bag", async () => {
 		const reference = {
@@ -536,28 +545,24 @@ describe("operate_reference — the merged dispatch", () => {
 		};
 
 		// The per-invoke context IS the session supplier (ADR-0003's channel):
-		// every derived operation of these calls is booked to "thread-42".
+		// every derivation tool call books its operation to "thread-42".
 		const context = { sessionId: "thread-42" };
-		await h.tools.operateReference.invoke({
-			operation: "filter",
+		await h.tools.filterReference.invoke({
 			referenceId: "orders",
 			conditions: [{ field: "amount", operator: "gt", value: 10 }],
 		}, context);
-		await h.tools.operateReference.invoke({
-			operation: "aggregate",
+		await h.tools.aggregateReference.invoke({
 			referenceId: "orders",
 			groupBy: ["region"],
 			aggregations: { revenue: { fn: "sum", field: "amount" } },
 		}, context);
-		await h.tools.operateReference.invoke({
-			operation: "join",
+		await h.tools.joinReference.invoke({
 			referenceId: "orders",
 			rightReferenceId: "customers",
 			joinType: "inner",
 			on: [{ leftField: "order_id", rightField: "order_id" }],
 		}, context);
-		await h.tools.operateReference.invoke({
-			operation: "sample",
+		await h.tools.sampleReference.invoke({
 			referenceId: "orders",
 			size: 5,
 			method: "random",
@@ -584,14 +589,13 @@ describe("operate_reference — the merged dispatch", () => {
 		expect(spies.sample.mock.lastCall?.[1]).toEqual({ size: 5, method: "random", seed: 7 });
 	});
 
-	/** AC 3: the payload is identical to get_kpi's, plus the operation echo. */
+	/** The itemwise sample tool's operation echo — payload identical to get_kpi's, plus the literal. */
 	test("payload shape: operation echo, derived reference, sample", async () => {
 		const h = await memoryHarness();
 		enqueueViewCount(h.store, 20);
 		enqueueSample(h.store, [{ thing: 1 }]);
 
-		const result = await h.tools.operateReference.invoke({
-			operation: "sample",
+		const result = await h.tools.sampleReference.invoke({
 			referenceId: "orders",
 			size: 4,
 			method: "first",
@@ -612,21 +616,21 @@ describe("operate_reference — the merged dispatch", () => {
 		enqueueViewCount(h.store, 20);
 		enqueueSample(h.store, []);
 
-		const seeded = { operation: "sample" as const, referenceId: "orders", size: 5, method: "random" as const, seed: 7 };
-		const first = await h.tools.operateReference.invoke(seeded);
-		const second = await h.tools.operateReference.invoke(seeded);
+		const seeded = { referenceId: "orders", size: 5, method: "random" as const, seed: 7 };
+		const first = await h.tools.sampleReference.invoke(seeded);
+		const second = await h.tools.sampleReference.invoke(seeded);
 		expect(second.reference.id).toBe(first.reference.id);
 
-		const other = await h.tools.operateReference.invoke({ ...seeded, seed: 8 });
+		const other = await h.tools.sampleReference.invoke({ ...seeded, seed: 8 });
 		expect(other.reference.id).not.toBe(first.reference.id);
 
 		// Reality recording (see the final report): an unseeded random sample's
 		// operation spec is byte-identical across runs, so the kernel's
 		// deterministic-id contract collapses it onto the SAME id — the card's
 		// "unseeded twice → two ids" claim does not hold under any package path.
-		const unseeded = { operation: "sample" as const, referenceId: "orders", size: 5, method: "random" as const };
-		const unseededOnce = await h.tools.operateReference.invoke(unseeded);
-		const unseededTwice = await h.tools.operateReference.invoke(unseeded);
+		const unseeded = { referenceId: "orders", size: 5, method: "random" as const };
+		const unseededOnce = await h.tools.sampleReference.invoke(unseeded);
+		const unseededTwice = await h.tools.sampleReference.invoke(unseeded);
 		// Different spec from the seeded one, so a different id from it:
 		expect(unseededOnce.reference.id).not.toBe(first.reference.id);
 		// ...but the two unseeded runs collapse BY the deterministic contract:
@@ -645,8 +649,7 @@ describe("operate_reference — the merged dispatch", () => {
 		enqueueSample(h.store, []);
 
 		for (const method of ["first", "last", "random"] as const) {
-			const result = await h.tools.operateReference.invoke({
-				operation: "sample",
+			const result = await h.tools.sampleReference.invoke({
 				referenceId: "orders",
 				size: 5,
 				method,
@@ -670,8 +673,7 @@ describe("operate_reference — the merged dispatch", () => {
 		// line (min 1). The facade's own non-positive-size row is kernel-tested
 		// and unreachable through this surface — noted in the report.
 		const refusal = await failureOf(() =>
-			h.tools.operateReference.invoke({
-				operation: "sample",
+			h.tools.sampleReference.invoke({
 				referenceId: "orders",
 				size: 0,
 			}),
@@ -680,7 +682,7 @@ describe("operate_reference — the merged dispatch", () => {
 		expect(refusal.message).toContain("size: ");
 	});
 
-	describe("AC 7: all eleven operators over the real 20-row fixture", () => {
+	describe("filter_reference — AC 7: all eleven operators over the real 20-row fixture", () => {
 		const CASES: { operator: string; conditions: Record<string, unknown>; viewFragment: string }[] = [
 			{
 				operator: "eq",
@@ -745,8 +747,7 @@ describe("operate_reference — the merged dispatch", () => {
 				enqueueViewCount(h.store, 5);
 				enqueueSample(h.store, []);
 
-				const result = await h.tools.operateReference.invoke({
-					operation: "filter",
+				const result = await h.tools.filterReference.invoke({
 					referenceId: "orders",
 					conditions: [item.conditions as never],
 				});
@@ -760,8 +761,7 @@ describe("operate_reference — the merged dispatch", () => {
 			const h = await memoryHarness();
 			enqueueViewCount(h.store, 5);
 			enqueueSample(h.store, []);
-			const result = await h.tools.operateReference.invoke({
-				operation: "filter",
+			const result = await h.tools.filterReference.invoke({
 				referenceId: "orders",
 				conditions: [{ field: "region", operator: "eq", value: null }],
 			});
@@ -773,8 +773,7 @@ describe("operate_reference — the merged dispatch", () => {
 			const h = await memoryHarness();
 			enqueueViewCount(h.store, 5);
 			enqueueSample(h.store, []);
-			const result = await h.tools.operateReference.invoke({
-				operation: "filter",
+			const result = await h.tools.filterReference.invoke({
 				referenceId: "orders",
 				conditions: [
 					{ field: "amount", operator: "gte", value: 15 },
@@ -791,8 +790,7 @@ describe("operate_reference — the merged dispatch", () => {
 			const h = await memoryHarness();
 
 			const refusal = await failureOf(() =>
-				h.tools.operateReference.invoke({
-					operation: "filter",
+				h.tools.filterReference.invoke({
 					referenceId: "orders",
 					conditions: [{ field: "nope", operator: "eq", value: 1 }],
 				}),
@@ -803,14 +801,13 @@ describe("operate_reference — the merged dispatch", () => {
 		});
 	});
 
-	describe("aggregate", () => {
+	describe("aggregate_reference", () => {
 		test("AC 6: the Record<alias, {fn, field}> passes through verbatim", async () => {
 			const h = await memoryHarness();
 			enqueueViewCount(h.store, 6);
 			enqueueSample(h.store, []);
 
-			const result = await h.tools.operateReference.invoke({
-				operation: "aggregate",
+			const result = await h.tools.aggregateReference.invoke({
 				referenceId: "orders",
 				groupBy: ["region"],
 				aggregations: { revenue: { fn: "sum", field: "amount" }, n: { fn: "count", field: "order_id" } },
@@ -827,8 +824,7 @@ describe("operate_reference — the merged dispatch", () => {
 			enqueueViewCount(h.store, 1);
 			enqueueSample(h.store, []);
 
-			const result = await h.tools.operateReference.invoke({
-				operation: "aggregate",
+			const result = await h.tools.aggregateReference.invoke({
 				referenceId: "orders",
 				aggregations: { total: { fn: "count", field: "*" } },
 			});
@@ -843,8 +839,7 @@ describe("operate_reference — the merged dispatch", () => {
 			const h = await memoryHarness();
 
 			const refusal = await failureOf(() =>
-				h.tools.operateReference.invoke({
-					operation: "aggregate",
+				h.tools.aggregateReference.invoke({
 					referenceId: "ref_none",
 					aggregations: { blown: { fn: "sum", field: "*" } },
 				}),
@@ -859,8 +854,7 @@ describe("operate_reference — the merged dispatch", () => {
 		test("limit above 1000 never reaches the facade: bounded by the input schema", async () => {
 			const h = await memoryHarness();
 			const refusal = await failureOf(() =>
-				h.tools.operateReference.invoke({
-					operation: "aggregate",
+				h.tools.aggregateReference.invoke({
 					referenceId: "orders",
 					aggregations: { n: { fn: "count", field: "*" } },
 					limit: 1001,
@@ -874,8 +868,7 @@ describe("operate_reference — the merged dispatch", () => {
 		test("an unknown grouping column is relayed verbatim", async () => {
 			const h = await memoryHarness();
 			const refusal = await failureOf(() =>
-				h.tools.operateReference.invoke({
-					operation: "aggregate",
+				h.tools.aggregateReference.invoke({
 					referenceId: "orders",
 					groupBy: ["color"],
 					aggregations: { n: { fn: "count", field: "*" } },
@@ -885,14 +878,13 @@ describe("operate_reference — the merged dispatch", () => {
 		});
 	});
 
-	describe("join", () => {
+	describe("join_reference", () => {
 		/** AC 4: unknown left/right on-column relays requireFields' own message, including the side. */
 		test("unknown left on-column relays the facade message verbatim", async () => {
 			const h = await memoryHarness({ alsoCustomers: true });
 
 			const refusal = await failureOf(() =>
-				h.tools.operateReference.invoke({
-					operation: "join",
+				h.tools.joinReference.invoke({
 					referenceId: "orders",
 					rightReferenceId: "customers",
 					joinType: "inner",
@@ -906,8 +898,7 @@ describe("operate_reference — the merged dispatch", () => {
 			const h = await memoryHarness({ alsoCustomers: true });
 
 			const refusal = await failureOf(() =>
-				h.tools.operateReference.invoke({
-					operation: "join",
+				h.tools.joinReference.invoke({
 					referenceId: "orders",
 					rightReferenceId: "customers",
 					joinType: "inner",
@@ -922,8 +913,7 @@ describe("operate_reference — the merged dispatch", () => {
 			const h = await memoryHarness({ alsoCustomers: true });
 
 			const refusal = await failureOf(() =>
-				h.tools.operateReference.invoke({
-					operation: "join",
+				h.tools.joinReference.invoke({
 					referenceId: "orders",
 					rightReferenceId: "ref_none",
 					joinType: "inner",
@@ -940,8 +930,7 @@ describe("operate_reference — the merged dispatch", () => {
 			enqueueViewCount(h.store, 15);
 			enqueueSample(h.store, []);
 
-			const result = await h.tools.operateReference.invoke({
-				operation: "join",
+			const result = await h.tools.joinReference.invoke({
 				referenceId: "orders",
 				rightReferenceId: "customers",
 				joinType: "left",
@@ -967,39 +956,48 @@ describe("operate_reference — the merged dispatch", () => {
  * schema's own detailed error. Executed against the same Memory-adapter
  * harness, so a parsed payload is also a DERIVED payload.
  */
-describe("operate_reference — stringified nested args (the production shape)", () => {
+describe("the derivation tools — stringified nested args (the production shape)", () => {
 	/**
 	 * The PRODUCTION gate this surface is judged by: `asLangChainTool` hands
 	 * langchain a STATIC JSON schema (`z.toJSONSchema`, io input / openapi-3.0)
 	 * and langchain validates model tool_call args against it BEFORE the
 	 * record's invoke — so the string tolerance must be JSON-schema-VISIBLE
 	 * (`anyOf` carrying `{"type":"string"}`) or the tool never sees the call.
+	 * The gate's other half is the STRAIGHTENED SHAPE: each tool is a plain
+	 * object schema — no top-level `oneOf`/`anyOf` anywhere (the reason the
+	 * four flat tools exist).
 	 */
-	const SHAPED_FIELDS = [
-		["join", "on"],
-		["filter", "conditions"],
-		["aggregate", "aggregations"],
-		["aggregate", "groupBy"],
-		["aggregate", "orderBy"],
-	] as const;
+	const TOOL_SCHEMAS: { name: string; schema: z.ZodTypeAny; fields: string[] }[] = [
+		{ name: "filter_reference", schema: FilterToolInputSchema, fields: ["conditions"] },
+		{ name: "aggregate_reference", schema: AggregateToolInputSchema, fields: ["aggregations", "groupBy", "orderBy"] },
+		{ name: "join_reference", schema: JoinToolInputSchema, fields: ["on"] },
+		{ name: "sample_reference", schema: SampleToolInputSchema, fields: [] },
+	];
 
-	test("the static JSON-schema gate accepts the stringified form: anyOf with a string member per shaped field", () => {
-		const json = z.toJSONSchema(OperateInputSchema, { io: "input", target: "openapi-3.0" });
-		const members = SHAPED_FIELDS.map(([operation, field]) => {
-			const arm = (json.oneOf as Array<{ properties: Record<string, unknown> } | undefined>)
-				.map((armSchema) => armSchema?.properties?.[field])
-				.find(Boolean);
-			const anyOf = arm as { anyOf: unknown[] } | undefined;
-			return { operation, field, anyOf };
-		});
-		for (const { operation, field, anyOf } of members) {
-			expect(anyOf, `${operation}.${field} must carry an anyOf`).toBeDefined();
-			// One member is the original shape; ONE is the raw string the gate
-			// must let in.
-			const rawStringMember = anyOf?.anyOf
-				.map((member: unknown) => member as { type?: string })
-				.some((member) => member.type === "string");
-			expect(rawStringMember, `${operation}.${field}'s anyOf must carry {"type":"string"}`).toBe(true);
+	test("every tool is a plain object schema: NO top-level oneOf (and no top-level anyOf)", () => {
+		for (const { name, schema } of TOOL_SCHEMAS) {
+			const json = z.toJSONSchema(schema, { io: "input", target: "openapi-3.0" }) as Record<string, unknown>;
+			expect(json.oneOf, `${name} must not be a union`).toBeUndefined();
+			expect(json.anyOf, `${name} must not be a union`).toBeUndefined();
+		}
+	});
+
+	test("each shaped field serializes with an anyOf carrying a raw string member", () => {
+		for (const { name, schema, fields } of TOOL_SCHEMAS) {
+			const json = z.toJSONSchema(schema, { io: "input", target: "openapi-3.0" }) as {
+				properties?: Record<string, unknown>;
+			};
+			// (sample_reference declares no shaped field; the other three must.)
+			for (const field of fields) {
+				const anyOf = json.properties?.[field] as { anyOf?: unknown[] } | undefined;
+				expect(anyOf?.anyOf, `${name}.${field} must carry an anyOf`).toBeDefined();
+				// One member is the original shape; ONE is the raw string the gate
+				// must let in.
+				const rawStringMember = (anyOf?.anyOf ?? [])
+					.map((member: unknown) => member as { type?: string })
+					.some((member) => member.type === "string");
+				expect(rawStringMember, `${name}.${field}'s anyOf must carry {"type":"string"}`).toBe(true);
+			}
 		}
 	});
 
@@ -1007,8 +1005,7 @@ describe("operate_reference — stringified nested args (the production shape)",
 	const STRINGIFIED_ON = JSON.stringify([{ leftField: "order_id", rightField: "order_id" }]);
 
 	test("the verbatim production payload shape parses at the schema itself (purchase_order_id vs id)", () => {
-		const parsed = OperateInputSchema.safeParse({
-			operation: "join",
+		const parsed = JoinToolInputSchema.safeParse({
 			referenceId: "purchase_orders",
 			rightReferenceId: "orders",
 			joinType: "inner",
@@ -1022,13 +1019,12 @@ describe("operate_reference — stringified nested args (the production shape)",
 		enqueueViewCount(h.store, 15);
 		enqueueSample(h.store, []);
 
-		const result = await h.tools.operateReference.invoke({
-			operation: "join",
+		const result = await h.tools.joinReference.invoke({
 			referenceId: "orders",
 			rightReferenceId: "customers",
 			joinType: "inner",
 			on: STRINGIFIED_ON,
-		} as unknown as Parameters<KpiTools["operateReference"]["invoke"]>[0]);
+		} as unknown as Parameters<KpiTools["joinReference"]["invoke"]>[0]);
 
 		expect(result.operation).toBe("join");
 		expect(result.reference.kind).toBe("derived");
@@ -1041,11 +1037,10 @@ describe("operate_reference — stringified nested args (the production shape)",
 		enqueueViewCount(h.store, 10);
 		enqueueSample(h.store, []);
 
-		const result = await h.tools.operateReference.invoke({
-			operation: "filter",
+		const result = await h.tools.filterReference.invoke({
 			referenceId: "orders",
 			conditions: JSON.stringify([{ field: "region", operator: "eq", value: "south" }]),
-		} as unknown as Parameters<KpiTools["operateReference"]["invoke"]>[0]);
+		} as unknown as Parameters<KpiTools["filterReference"]["invoke"]>[0]);
 
 		expect(result.reference.kind).toBe("derived");
 		expect(h.store.viewSelectSql(h.viewName(result.reference.id))).toContain(`"region" = 'south'`);
@@ -1056,12 +1051,11 @@ describe("operate_reference — stringified nested args (the production shape)",
 		enqueueViewCount(h.store, 6);
 		enqueueSample(h.store, []);
 
-		const result = await h.tools.operateReference.invoke({
-			operation: "aggregate",
+		const result = await h.tools.aggregateReference.invoke({
 			referenceId: "orders",
 			groupBy: JSON.stringify(["region"]),
 			aggregations: JSON.stringify({ revenue: { fn: "sum", field: "amount" } }),
-		} as unknown as Parameters<KpiTools["operateReference"]["invoke"]>[0]);
+		} as unknown as Parameters<KpiTools["aggregateReference"]["invoke"]>[0]);
 
 		expect(result.operation).toBe("aggregate");
 		const viewSql = h.store.viewSelectSql(h.viewName(result.reference.id)) ?? "";
@@ -1072,8 +1066,7 @@ describe("operate_reference — stringified nested args (the production shape)",
 		const h = await memoryHarness({ alsoCustomers: true });
 
 		const refusal = await failureOf(() =>
-			h.tools.operateReference.invoke({
-				operation: "join",
+			h.tools.joinReference.invoke({
 				referenceId: "orders",
 				rightReferenceId: "customers",
 				joinType: "inner",
@@ -1089,8 +1082,7 @@ describe("operate_reference — stringified nested args (the production shape)",
 		const h = await memoryHarness();
 
 		const refusal = await failureOf(() =>
-			h.tools.operateReference.invoke({
-				operation: "sample",
+			h.tools.sampleReference.invoke({
 				referenceId: "orders",
 				size: JSON.stringify(5),
 			}),
@@ -1192,7 +1184,7 @@ describe("describe_database", () => {
  * live here: engine error relays, row-evaluated filter semantics, and recovery
  * across a restart.
  */
-describe("operate_reference — engine semantics (real DuckDB)", () => {
+describe("the derivation tools — engine semantics (real DuckDB)", () => {
 	let paths: string[] = [];
 
 	afterEach(() => {
@@ -1213,8 +1205,7 @@ describe("operate_reference — engine semantics (real DuckDB)", () => {
 			await data.ingest({ type: "csv", content: CSV }, { id: "orders", tag: "ventas" });
 			const tools = makeKpiTools(new Loader(writeConfigRoot()), data);
 
-			const result = await tools.operateReference.invoke({
-				operation: "filter",
+			const result = await tools.filterReference.invoke({
 				referenceId: "orders",
 				conditions: [{ field: "amount", operator: "lt", value: 30 }],
 			});
@@ -1241,8 +1232,7 @@ describe("operate_reference — engine semantics (real DuckDB)", () => {
 			// documented fact — so the mismatch surfaces at execution, and the tool
 			// relays the engine's message verbatim (the wrapper's text is dropped).
 			const refusal = await failureOf(() =>
-				tools.operateReference.invoke({
-					operation: "join",
+				tools.joinReference.invoke({
 					referenceId: "orders",
 					rightReferenceId: "mixins",
 					joinType: "inner",
@@ -1263,8 +1253,7 @@ describe("operate_reference — engine semantics (real DuckDB)", () => {
 			const tools = makeKpiTools(new Loader(writeConfigRoot()), data);
 
 			const refusal = await failureOf(() =>
-				tools.operateReference.invoke({
-					operation: "aggregate",
+				tools.aggregateReference.invoke({
 					referenceId: "orders",
 					aggregations: { blown: { fn: "sum", field: "*" } },
 				}),
@@ -1309,8 +1298,7 @@ describe("operate_reference — engine semantics (real DuckDB)", () => {
 			// ...and the unknown-reference row stays repairable beside that: a gone
 			// id names its recovery, and the fresh base still answers.
 			const refusal = await failureOf(() =>
-				secondTools.operateReference.invoke({
-					operation: "filter",
+				secondTools.filterReference.invoke({
 					referenceId: "ref_none",
 					conditions: [{ field: "amount", operator: "gt", value: 10 }],
 				}),

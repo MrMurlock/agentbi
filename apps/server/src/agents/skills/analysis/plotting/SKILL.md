@@ -23,8 +23,8 @@ salidas:
 ## 1. El contrato de datos
 
 - La herramienta inyecta los datos: el spec **NO lleva bloque `data`**.
-- Los nombres de los campos vienen de `describe_reference` (o del sample de `get_kpi`/`operate_reference`): cópialos exactamente (mayúsculas y guiones incluidos).
-- Solo se grafica una referencia con **≤ 5000 filas**; una serie mayor se filtra o agrega con `operate_reference` antes de graficar.
+- Los nombres de los campos vienen de `describe_reference` (o del sample de `get_kpi` o de una herramienta de derivación): cópialos exactamente (mayúsculas y guiones incluidos).
+- Solo se grafica una referencia con **≤ 5000 filas**; una serie mayor se filtra o agrega con `filter_reference`/`aggregate_reference` antes de graficar.
 - Si el KPI detrás de la referencia declara un `visualizationType` (visible en `list_kpis`), es una SUGERENCIA, no una orden: elige el `mark` por la forma real de los datos y la pregunta (sección 2) y declara por qué si lo cambias. Como punto de partida por defecto: `line`/`area` → `line`; `bar`/`grouped_bar`/`stacked_bar` → `bar`; `pie`/`donut` → `arc`; `histogram`/`scatter`/`heatmap` → la receta equivalente de la sección 4; `card`, `table`, `gauge`, `treemap`, `waterfall` no se grafican con estas recetas — responde con la cifra o la tabla en su lugar.
 - `title?` entra al spec como el título del gráfico: Vega-Lite lo renderiza sobre la figura. No afecta el id ni los datos; inclúyelo siempre con significado, para que un gráfico vacío al menos esté rotulado.
 
@@ -76,4 +76,4 @@ El `id` devuelto es un token de traspaso: repórtalo siempre junto al título de
 - Campo inexistente o mal escrito → **NO falla la compilación**: Vega-Lite renderiza un gráfico VACÍO o sin significado y no reporta ningún error. Antes de llamar, verifica cada `field` contra `describe_reference` y cópialos exactos.
 - Encoding requerido ausente (un `bar` necesita `x` y `y`) → tampoco falla: el gráfico sale en blanco. Revisa la anatomía mínima antes de invocar.
 - Un gráfico en blanco casi nunca es "sin datos": es un `field` mal escrito o un encoding faltante, y el error callado solo se ve en la figura. El `title` rotula la figura para que el caso vacío sea detectable.
-- Referencia sobre el tope de filas → agrega o filtra con `operate_reference` y grafica la referencia derivada.
+- Referencia sobre el tope de filas → agrega o filtra con `aggregate_reference`/`filter_reference` y grafica la referencia derivada.
