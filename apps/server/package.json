@@ -5,8 +5,8 @@
 	"private": true,
 	"scripts": {
 		"db:generate": "prisma generate",
-		"db:push": "prisma db push",
-		"db:pull": "prisma db pull",
+		"db:migrate:prod": "prisma migrate deploy",
+		"db:migrate:dev": "prisma migrate dev",
 		"check-types": "tsc --noEmit",
 		"test": "bun test src",
 		"dev": "bun run src/main.ts",

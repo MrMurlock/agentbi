@@ -1,0 +1,46 @@
+# --- secrets: NEVER in the build context ---
+.env*
+**/.env*
+
+# --- dependencies and tooling state ---
+node_modules
+**/node_modules
+.turbo
+**/.turbo
+.git
+.gitignore
+coverage
+**/*.tsbuildinfo
+
+# --- live / generated DATA ---
+# The metric layer is operator-owned at deploy time (bind mount ./config):
+# keep it out of the image by decision R5.
+apps/server/config
+apps/server/config/kpis/layer.bak
+**/layer.bak
+# runtime databases + WAL
+apps/server/data/
+packages/data-integration/data/
+data_example/
+# redactor/plots output (also under /data at runtime)
+apps/server/reports/
+apps/server/plots/
+# untracked superseded design docs, not needed to build (docs/ itself is in the
+# Module Map's exclusion list; both are untracked/irrelevant to the image)
+docs/
+docs (deprecated)/
+
+# --- build outputs (rebuilt in the image; the generated Prisma client is NOT
+# excluded: it lives in src/infra/db/generated and would be rebuilt by
+# `db:generate` in the builder anyway, but dirtree hygiene keeps it out) ---
+apps/server/src/infra/db/generated/
+# apps/frontend/build is DELIBERATELY carried in the context: the SPA is
+# host-built (docker/build-frontend.sh) and COPY'd verbatim by the runtime —
+# the image never builds it (see the Dockerfile). .svelte-kit stays excluded.
+apps/frontend/.svelte-kit
+out
+dist
+
+# --- gitignored prometheus/tmp noise ---
+*.log
+.kpi-staging-*

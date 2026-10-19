@@ -181,6 +181,10 @@ if (entry.mode === "cli") {
 		runtime,
 		sessions: persistence.sessions,
 		readThreadMessages: persistence.readThreadMessages,
+		// The health probe, composed from the SAME persistence pieces (its only
+		// consumer is the /api/health route, registered before the bearer gate):
+		// the pool seam stays inside src/persistence/, deps only see the throw.
+		ping: persistence.ping,
 		reportsDir,
 		plotsDir,
 		// The built SPA (`apps/frontend/build`, the resolver's ninth derived

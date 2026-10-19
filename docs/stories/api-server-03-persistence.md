@@ -2,6 +2,14 @@
 
 - Status: Ready (design challenge resolved — smoke-test structure pinned, setup() idempotence closed as fact, one-saver-per-process stated)
 
+> **Superseded (2026-10-19), schema provisioning only:** the `db:push` steps
+> recorded below were how this card was delivered at the time. Postgres schema
+> provisioning has since moved to **Prisma migrations** — `migrate deploy`
+> (`bun run db:migrate:prod`), run BEFORE first boot; `db push`/`db pull` are
+> retired. The `saver.setup()` idempotence fact below is unchanged and still
+> holds against a migrated database. See
+> `docs/stories/persistence-prisma-migrations.md`.
+
 ## Outcome
 
 Thread continuity survives a process restart. LangGraph state persists through `PostgresSaver` (`@langchain/langgraph-checkpoint-postgres`, installed unused today) over the `checkpointer.prisma` tables, and each API conversation gets one Prisma `Session` row — id == thread_id, optional `title`, `lastMessage`, `createdAt`/`updatedAt`; `user_id` is dropped (single user). Prisma and PostgresSaver share **one** pg `Pool` (`@prisma/adapter-pg` driver adapter). The checkpointer stops being `new MemorySaver()` hardcoded in `createAgentRuntime` and becomes an injected `AgentRuntimeDeps` member. A concurrent-writes smoke test against Bun 1.3.10 + pg — N parallel workers interleaving mixed writes (Prisma session upserts + realistic `saver.put` checkpoint payloads) on the shared pool, repeated — finds no breakage in that pattern; **a clean run is the gate keeping Bun pinned** (upgrading only if the smoke test reveals breakage, per locked decision). REPL threads keep no Session row — and run on the SAME Postgres saver (see the one-saver-per-process constraint).

@@ -8,6 +8,8 @@
  * precedent: the embeddings integration suite's heartbeat.
  *
  * Scenarios covered (the card's 1, 2, 3, 5-adjacent):
+ * - the REAL `ping()` — the health route's probe, `SELECT 1` over the shared
+ *   pool, composed from the same `openPersistence` the server composes;
  * - the Session store roundtrip, including the duplicate-create signal and
  *   the unknown-id absence contract (scenario 1);
  * - `readThreadMessages` over a REAL agent run carried by the REAL saver —
@@ -78,6 +80,12 @@ if (probe) {
 				await pool.end();
 			}
 		}
+
+		it("ping resolves over the compose postgres — the health route's REAL composition", async () => {
+			// Resolve silently: the route's 200 shape is exercised offline by the
+			// health suite; here the REAL pool answers the probe for real.
+			await persistence.ping();
+		}, 10_000);
 
 		it("Session store roundtrip: create/list/get/touch/setTitle, then the row survives it all", async () => {
 			const id = `${TEST_PREFIX}row-${crypto.randomUUID()}`;

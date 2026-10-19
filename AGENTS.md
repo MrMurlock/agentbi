@@ -15,7 +15,7 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 
 - `bun run test` — Turbo `test` task, **4/4** packages: `config`, `data-integration`, `kpi-generator`, `server`. `apps/server` runs `bun test src`, so its suites and its structural gate suite are part of the root run — and with no linter, no formatter and no CI, that run is the only automated tripwire in this repository.
 - `bun --filter=<pkg> run <script>` — the form that works. **Always write `run`**: `bun --filter=config test` (no `run`) invokes Bun's *builtin* test runner at the repo root and sweeps every workspace test file (currently 612 across 45 files), not the package's script.
-- `bun run db:generate` / `db:push` / `db:pull` — Prisma, filtered to apps/server.
+- `bun run db:generate` / `db:migrate:prod` / `db:migrate:dev` — Prisma, filtered to apps/server. The Postgres schema is provisioned by **Prisma migrations** (`migrate deploy` = `db:migrate:prod`, run BEFORE first boot; `db push`/`db pull` are RETIRED — see docs/stories/persistence-prisma-migrations.md).
 - `bun run db:ops:import [schema.sql] [ops_db_export.xlsx]` — the operational import, and **nothing else**: KPI generation happens at boot, so this script has no trigger and no override. The two layer-regeneration overrides are `bun run start -- --force-kpi-gen` (rung 2 only: back up + clear `kpis/`, re-run Stage B) and `bun run start -- --force-domain-gen` (the cascade: both dirs archived **pre-clear** to `layer.bak`, everything regenerated, the layer never read first); see *KPI config* below.
 - `bun run db:docs:import [company_context_dir]` — the company-context (RAG) import: scans the directory top-level and ingests every supported file (md/txt/pdf/docx) into the single `company-context` Chroma collection, `replaceSource: true` per file (plain re-running is THE recovery; an edited file leaves no stale chunks). Inputs in precedence order: first positional arg → `DOCS_IMPORT_PATH` → `resolvePaths().docs`; the package script defaults to `../../data_example/company-context/`, no default in app code. Same **stop-the-server-first** DuckDB single-writer note as the ops import: sequence stop → import → start.
 - `bun run infra:start` / `infra:stop` / `infra:down` / `infra:reset` — docker compose: postgres:18, chromadb, ollama (requires NVIDIA GPU), otel-collector, zipkin.
@@ -135,6 +135,38 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
   identity. `src/company-context.ts` owns the corpus: `COMPANY_CONTEXT_COLLECTION` (`"company-context"`),
   a top-level-only scan over md/txt/pdf/docx, `replaceSource: true` per file, and the `embedding_model`
   stamp (the conf's model, or the pinned mechanism name `chroma-default`).
+
+## Docker deployment (deploy artifacts; dev infra untouched)
+
+- Artifacts: root `Dockerfile` (multi-stage builder → runtime), `.dockerignore`
+  (mandatory — the build context carries live `.env` files, `data/bi.db`+WAL,
+  `reports/`, `plots/`, `apps/server/config/`), and `docker-compose.deploy.yml`
+  (= THE deploy stack; the dev `docker-compose.yml` stays infra-only and must
+  remain untouched). See `docs/stories/docker-sameorigin-deployment.md`.
+- Pins: `oven/bun:1.3.10-debian` (glibc only — chromadb@3.5 native bindings have
+  no musl variants), `postgres:18.3`, `chromadb/chroma:1.0.0` (matches the JS
+  client `^3.5`), `ollama/ollama:0.40.3`. Never alpine.
+- `/data` named-volume ownership: the image bakes `RUN mkdir -p /data && chown
+  bun:bun /data` BEFORE `USER bun`, so an empty named volume first-inits with
+  that ownership (DuckDB file, reports, plots all live under `/data` with no
+  entrypoint script). Bind mounts `./config` + `./import-data` are NOT covered —
+  they need host uid-1000 alignment (or compose `user:`).
+- Lifecycle is EXPLICIT one-shot commands, no entrypoint script: `db:migrate:prod` (Postgres schema — run BEFORE first boot),
+  imports (stop the app first — DuckDB single-writer), and the self-terminating
+  regen one-shot `run --rm -T app bun run start -- --force-kpi-gen --cli <
+  /dev/null` — BOTH `-T` and `/dev/null` are load-bearing (`-T` alone does NOT
+  close stdin). Regeneration needs the FULL conf-role key set
+  (`OPENCODE_API_KEY` + `GOOGLE_API_KEY` with the tracked conf).
+- The SPA is HOST-built and COPY'd in, never built in-image: `bun run
+  build:frontend:prod` (docker/build-frontend.sh) clean-builds `apps/frontend`
+  and gates on the reference-resolves tripwire (docker/check-immutable-assets.mjs),
+  then the runtime stage `COPY --chown=bun:bun`'s `apps/frontend/build` — a
+  missing host build FAILS the docker build loudly (no silent unstyled/absent
+  SPA). In-image kit builds are abandoned on purpose: kit's worker_threads
+  postbuild handshake drops its result/exit under container bun (still broken in
+  latest kit 3.1.0), and even patched the container emits the wrong css-chunk
+  name. `docker/patch-kit-fork.js` is DELETED (dead once nothing builds the SPA
+  in-image). Build output stays gitignored — never committed.
 
 ## Conventions
 

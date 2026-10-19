@@ -44,6 +44,134 @@ Layer regeneration overrides: `--force-kpi-gen` (re-run KPI generation) and
 `--force-domain-gen` (cascade: archive both directories pre-clear and
 regenerate the whole layer). Both are `bun run start --` flags.
 
+## Docker deployment (same-origin server + SPA)
+
+Alternate production path: one image runs `bun run start` (WORKDIR
+`apps/server`) with `apps/frontend/build` copied in, so the SPA is served
+same-origin under `/`. The dev `docker-compose.yml` stays for local infra; the
+deploy stack is `docker-compose.deploy.yml` (app + pinned postgres 18.3 /
+chroma 1.0.0 / ollama 0.40.3). **Every compose command in this section carries
+`-f docker-compose.deploy.yml`** — a bare `docker compose ...` silently
+targets the dev stack.
+
+### Bootstrap (once, on the deploy host)
+
+```bash
+mkdir -p ./config ./import-data
+cp -a apps/server/config/. ./config/             # ./config BINDS to apps/server/config — the kpis/ child dir stays intact (conf.yaml + domains/ + kpis/ + generated.log=regen sentinel)
+cp apps/server/.example_env .env-deploy && $EDITOR .env-deploy
+$EDITOR ./config/kpis/conf.yaml                  # see below for the two conf keys the container needs
+```
+
+The copied `conf.yaml` must keep its `embeddings: {provider: ollama, model:
+embeddinggemma}` section AND declare the container-facing state paths:
+
+```yaml
+reports: { path: /data/reports }
+plots:   { path: /data/plots }
+```
+
+`.env-deploy` needs: `AGENTBI_API_TOKEN` (required for server-mode boot),
+`DATABASE_URL` pointing at the compose postgres (`postgresql://<user>:<password>@postgres:5432/<db>?schema=public`
+— the hostname is `postgres`, not localhost), the `POSTGRES_DB` /
+`POSTGRES_USER` / `POSTGRES_PASSWORD` trio that provisions the postgres
+service, and the
+conf-bound LLM keys: `OPENCODE_API_KEY` (the zen roles) + `GOOGLE_API_KEY`
+(the google orchestrator). Do NOT point `CHROMA_*` at the dev stack —
+`CHROMA_HOST: chroma` is set by the compose file itself.
+
+### First deploy
+
+```bash
+# uid-align the bind mounts (container user is uid 1000; a mismatch causes
+# EACCES on regen staging — `user:` override is the escape hatch):
+chown -R 1000:1000 ./config ./import-data
+
+# the SPA is host-built and COPY'd into the image (never built in-image);
+# a missing build FAILS the docker build loudly — run this first:
+bun run build:frontend:prod
+
+# provision the Postgres schema BEFORE first boot (migrations; `db push` retired).
+# `Session` does not self-create, so migrate deploy must run before the app boots.
+docker compose -f docker-compose.deploy.yml up -d --build postgres
+
+# precondition — history state (`prisma` is NOT on PATH; in-container binary):
+docker compose -f docker-compose.deploy.yml run --rm app \
+  /app/apps/server/node_modules/.bin/prisma migrate status
+
+docker compose -f docker-compose.deploy.yml run --rm app bun --filter=server run db:migrate:prod
+
+# If `migrate status` shows tables WITHOUT applied history (push-created DB, or
+# one the app booted on before any schema step), `db:migrate:prod` FAILS
+# `relation already exists` — baseline instead (folder named by `migrate status`;
+# today's init folder is 20261019030658_init_migration):
+docker compose -f docker-compose.deploy.yml run --rm app \
+  /app/apps/server/node_modules/.bin/prisma migrate resolve --applied 20261019030658_init_migration
+# confirm with `migrate status` again (init applied, no FAILED row) — the next
+# `db:migrate:prod` is then a no-op.
+
+docker compose -f docker-compose.deploy.yml up -d app
+docker compose -f docker-compose.deploy.yml exec ollama ollama pull embeddinggemma
+curl http://localhost:3000/api/health          # → 200 {"status":"ok","postgres":"ok"} (no token needed)
+# note: /api/health is a Postgres-only liveness probe — 200 does NOT prove the
+# schema is migrated; sessions REST is the schema check.
+```
+
+### Existing databases (baseline)
+
+On the existing dev compose Postgres from the `db push` era, a first
+`bun run db:migrate:dev` on an unbaselined DB prompts a destructive RESET — run
+the same `migrate resolve --applied` baseline first (from `apps/server` with
+`DATABASE_URL` exported). Non-destructive; dev data survives.
+
+### Operational data imports (state is single-writer: app STOPPED, every time)
+
+```bash
+docker compose -f docker-compose.deploy.yml stop app
+docker compose -f docker-compose.deploy.yml up -d postgres chroma        # heartbeat needs chroma
+
+# ops data (DuckDB) — files under ./import-data:
+docker compose -f docker-compose.deploy.yml run --rm -T \
+  -e OPS_SCHEMA_PATH=/import-data/schema.sql \
+  -e OPS_EXCEL_PATH=/import-data/ops_db_export.xlsx \
+  app bun --filter=server run db:ops:import
+
+# company-context docs (Chroma) — needs embeddinggemma already pulled:
+docker compose -f docker-compose.deploy.yml run --rm -T \
+  -e DOCS_IMPORT_PATH=/import-data/company-context \
+  app bun --filter=server run db:docs:import
+
+docker compose -f docker-compose.deploy.yml up -d app
+```
+
+After a postgres outage/restart, the app's own pool is closed fail-loud: the
+health route answers `503 {"status":"degraded","postgres":"<coarse class>"}`
+(`connection-refused` | `timeout` | `unreachable` | `unknown`) — the full pg
+message stays server-side, in the container logs (stderr). Restart the app
+container too:
+`docker compose -f docker-compose.deploy.yml restart app`.
+
+### Layer regeneration (flag-gated, self-terminating one-shot)
+
+Stop the app first (DuckDB + Postgres single-writer). The one-shot REPL form
+carries `-T` AND `< /dev/null` — compose `-T` alone does not close stdin; the
+redirect feeds the REPL reader an immediate EOF → exit 0. Prerequisite: the
+FULL conf-role key set present in `.env-deploy` (tracked conf:
+`OPENCODE_API_KEY` + `GOOGLE_API_KEY` — boot builds all three role models
+before the entry branch).
+
+```bash
+docker compose -f docker-compose.deploy.yml stop app
+docker compose -f docker-compose.deploy.yml run --rm -T app bun run start -- --force-kpi-gen --cli < /dev/null
+# (`--force-domain-gen` is the full cascade, same one-shot form)
+docker compose -f docker-compose.deploy.yml up -d app
+```
+
+A failed regen is sticky (`generated.log`, empty layer = hard boot failure
+naming the recovery): `--force-kpi-gen` covers it; the stderr lines of the
+one-shot are the observable regen act.
+
+
 ## Layout
 
 - `apps/server/` — the server app: boot's two-rung layer ladder, the agent

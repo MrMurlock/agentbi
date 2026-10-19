@@ -44,3 +44,7 @@ packages/data-integration/data/
 data_example/
 # superseded doc location, kept as a design source of truth; untracked, do not delete
 docs (deprecated)/
+# deploy-host bind-mount dirs (docker-compose.deploy.yml README runbook)
+/config/
+/import-data/
+.env-deploy

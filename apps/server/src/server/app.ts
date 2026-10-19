@@ -34,6 +34,7 @@ import type { RunEventDraft } from "../agents/run-events";
 import type { TitleModel } from "./sessions/titling";
 import { createRunRegistry, type RunRegistry } from "./run-registry";
 import { registerFileRoutes } from "./routes/files";
+import { registerHealthRoutes } from "./routes/health";
 import { registerRunRoutes } from "./routes/runs";
 import { registerRunStateRoutes } from "./routes/runs-state";
 import { registerSessionRoutes } from "./routes/sessions";
@@ -122,12 +123,21 @@ export interface ServerDeps {
 	 * failure); the REPL branch never builds a server app.
 	 */
 	staticBuildDir?: string;
+	/**
+	 * The persistence ping — Postgres reachability, composed from
+	 * `openPersistence`'s return (docker-deployment card). Registering the
+	 * `/api/health` route is its ONLY consumer, and OPTIONAL here on the same
+	 * grounds as `staticBuildDir`: the API-only suites owe no probe and no
+	 * route, while `main.ts` composes it ALWAYS in the server branch. The
+	 * route itself registers BEFORE the bearer gate (its own file holds why).
+	 */
+	ping?: () => Promise<void>;
 }
 
 /**
- * Build the API app: bearer gate over every `/api/*` route, then the three
- * route groups — sessions (REST), runs (SSE), files (reports + plots) — and,
- * ONLY when the caller composed a built SPA in, the static group LAST (the
+ * Build the API app: the (optional-composed) health route, the bearer gate
+ * over every other `/api/*` route, then the three route groups — sessions
+ * (REST), runs (SSE), files (reports + plots) — and, ONLY when the caller composed a built SPA in, the static group LAST (the
  * wildcard fallback behind every concrete route, with its own `/api` decline).
  *
  * The gate is ONE middleware line: `bearerAuth` does only what its hono docs
@@ -144,6 +154,14 @@ export function buildApp(deps: ServerDeps): Hono {
 		);
 	}
 	const app = new Hono();
+	// Health is a CONCRETE route registered BEFORE the gate line: registration
+	// order is what keeps Docker's bare healthcheck off the bearer gate's
+	// ledger, and the health suite pins that the gate still 401s every other
+	// /api path (an unmatched one included — the decline is the wildcard's, not
+	// ours; see routes/health.ts for the no-wildcard-owner decision).
+	if (deps.ping !== undefined) {
+		registerHealthRoutes(app, { ping: deps.ping });
+	}
 	app.use("/api/*", bearerAuth({ token: deps.token }));
 	registerSessionRoutes(app, { sessions: deps.sessions, readThreadMessages: deps.readThreadMessages });
 	// The registry: composed by main.ts (with the watchdog), or the default

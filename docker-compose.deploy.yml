@@ -1,0 +1,94 @@
+# DEPLOYMENT compose — sibling of (never a replacement for) the dev
+# docker-compose.yml, which stays untouched. EVERY compose command below must
+# carry `-f docker-compose.deploy.yml`: bare `docker compose ...` targets the
+# dev stack silently.
+#
+# Prerequisite: create `.env-deploy` from `apps/server/.example_env` (keys:
+# AGENTBI_API_TOKEN, DATABASE_URL pointing at `postgres:5432` — see README,
+# POSTGRES_* for the postgres service, GOOGLE_API_KEY, OPENCODE_API_KEY).
+
+name: agentbi-deploy
+
+services:
+    app:
+        build: { context: ., dockerfile: Dockerfile }
+        restart: unless-stopped
+        ports:
+            - "3000:3000"
+        env_file: .env-deploy
+        environment:
+            DUCKDB_PATH: /data/bi.db
+            # embeddings (conf `embeddings.provider: ollama`) reach ollama over the
+            # service host, not localhost:
+            OLLAMA_BASE_URL: http://ollama:11434
+            # the data layer's Chroma host — service-internal, not the dev stack's
+            # localhost:8000:
+            CHROMA_HOST: chroma
+        volumes:
+            # writable runtime state; fresh named volume inherits /data's image-side
+            # `chown bun:bun` (image-side copy of content + ownership)
+            - app_data:/data
+            # operator-owned metric layer (conf.yaml + kpis/*). NEVER baked in the
+            # image. Host dir must be uid-aligned to the container user (uid 1000):
+            # `chown -R 1000:1000 ./config` — a mismatch causes EACCES on regen
+            # staging; the `user:` override is the escape hatch.
+            - ./config:/app/apps/server/config
+            # import inputs (schema.sql, ops_db_export.xlsx, company-context/), RO
+            - ./import-data:/import-data:ro
+        healthcheck:
+            test:
+                [
+                    "CMD",
+                    "bun",
+                    "-e",
+                    "const r = await fetch('http://127.0.0.1:3000/api/health'); process.exit(r.status === 200 ? 0 : 1);",
+                ]
+            interval: 15s
+            timeout: 5s
+            retries: 5
+            start_period: 30s
+        depends_on:
+            postgres:
+                condition: service_healthy
+
+    postgres:
+        image: postgres:18.3
+        # the POSTGRES_DB/USER/PASSWORD entries of .env-deploy provision the
+        # database (compose interpolation does NOT read env_file — direct
+        # injection does):
+        env_file: .env-deploy
+        volumes:
+            - deploy_postgres_data:/var/lib/postgresql
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER"]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+        restart: unless-stopped
+
+    chroma:
+        # PIN provenance: chromadb JS client @3.5 targets server 1.0.x; the dev
+        # stack currently runs chromadb/chroma:latest whose API reports "1.0.0".
+        # 1.0.0 is the resolved compatible pin.
+        image: chromadb/chroma:1.0.0
+        volumes:
+            - deploy_chroma_data:/data
+        restart: unless-stopped
+
+    ollama:
+        # PIN: mirrors the dev stack's running version (`docker exec ollama ollama
+        # --version` → 0.40.3; pulled and verified locally).
+        image: ollama/ollama:0.40.3
+        environment:
+            - OLLAMA_MAX_LOADED_MODELS=1
+        volumes:
+            - deploy_ollama_data:/root/.ollama
+        restart: unless-stopped
+        # If GPU is available and needed, uncomment the reservations block the dev
+        # compose uses (nvidia limits/reservations); embedding is tiny.
+
+volumes:
+    app_data:
+    deploy_postgres_data:
+    deploy_chroma_data:
+    deploy_ollama_data:
