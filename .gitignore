@@ -42,6 +42,13 @@ apps/server/data/
 packages/data-integration/data/
 # untracked sample data the import defaults point at; 3.4MB of xlsx, not a source artefact
 data_example/
+# the one data root (data-root-one-mount card): the tracked metric layer lives
+# at data/config/kpis/ and STAYS tracked — only the mutable trees and the
+# cascade's pre-clear archive are ignored here.
+/data/duckdb/
+/data/assets/
+/data/import/
+/data/config/kpis/layer.bak/
 # superseded doc location, kept as a design source of truth; untracked, do not delete
 docs (deprecated)/
 # deploy-host bind-mount dirs (docker-compose.deploy.yml README runbook)

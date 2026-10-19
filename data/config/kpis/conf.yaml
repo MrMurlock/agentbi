@@ -24,3 +24,13 @@ llm:
 embeddings:
   provider: ollama
   model: embeddinggemma
+
+# OPTIONAL whole keys — where the redactor's write_report delivers .md reports
+# and where create_plot writes SVG renders. Relative values resolve against the
+# process cwd (apps/server in dev), so `../../data/assets/...` lands on the
+# repo-root data tree; absolute values are taken verbatim. Identity only:
+# these name locations, never permissions.
+reports:
+  path: "../../data/assets/reports"
+plots:
+  path: "../../data/assets/plots"

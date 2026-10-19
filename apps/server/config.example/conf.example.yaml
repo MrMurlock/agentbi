@@ -3,7 +3,7 @@
 #
 # This file is an EXAMPLE — the copy-me source of truth for NEW installs
 # (e.g. a custom CONFIG_ROOT). The shipped root's own conf.yaml is tracked,
-# like the whole metric layer (`apps/server/config/kpis/`), so a fresh clone
+# like the whole metric layer (`data/config/kpis/`), so a fresh clone
 # boots as-is without copying anything here. Either way, the boot guard reads
 # the conf BEFORE anything is created — a missing or malformed copy fails the
 # boot naming the missing section, and no directory is created.
@@ -14,7 +14,7 @@ domains:
   # schema (9 is the call budget's ceiling, not a style choice).
   #
   # Load-bearing ONLY where Stage A actually runs: on a fresh clone the domain
-  # catalogue is already committed (apps/server/config/kpis/domains/*.yaml), so
+  # catalogue is already committed (data/config/kpis/domains/*.yaml), so
   # rung 1 skips and this number goes unused. It seeds the catalogue-fallback
   # generation on a cold start (a root with neither domains nor KPIs) and under
   # the operator cascade `bun run start -- --force-domain-gen`.
@@ -32,7 +32,7 @@ llm:
   # A conf naming three roles is a typo wearing a fourth's clothes, so a
   # missing role is rejected exactly like a missing section. Model identity
   # lives here; credentials NEVER do — keys stay in `.env`
-  # (apps/server/.example_env is the template).
+  # (the root .example_env is the template).
   #
   # Providers and their keys:
   #   zen    — the OpenCode Zen endpoint; needs OPENCODE_API_KEY. This is the

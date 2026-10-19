@@ -4,7 +4,7 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 
 ## Structure
 
-- `apps/server` — LangChain/LangGraph/deepagents server whose entry point is the **API server** by default (`bun run start` serves REST + SSE on `PORT` behind `AGENTBI_API_TOKEN` bearer auth — `src/server/`: hono core over `Bun.serve`, sessions/titles REST, one SSE run stream with `: ping` heartbeats, reports/plots serving, SIGINT/SIGTERM graceful stop); `bun run start -- --cli` is the REPL (`--ask` one-shot inherited by it). `src/main.ts` (`bun run start`): resolves the paths, opens the data layer, calls `boot()` (the two-rung ladder), builds the agent runtime from the boot-published instances, and ends in the consumer the argv names — default → `src/server/serve.ts`, `--cli`/`--ask` → `src/agents/repl.ts` — interactive loop, or one `--ask "<question>"` one-shot (stdout carries ONLY what a consumer asked for: one-shot answers, SSE frames — boot's own log lines, `Metric layer root:` / `Serving N KPI(s)`, go to STDERR in every entry mode; exit 0/1). `src/boot.ts` owns the two-rung ladder. The **agent layer** lives under `src/agents/`: `chat-model.ts` (the conf roles → provider map: zen / google / ollama, keys from `.env`), `tools/` (the nine read-only reference-native KPI tools: `list_kpis` (domain-scoped factory), `get_kpi`, `describe_reference`, `read_reference`, `filter_reference`, `aggregate_reference`, `join_reference`, `sample_reference`, `describe_database`; `search_company_context` (rag-s4) and `create_plot` (the SVG plot renderer that writes under `plots/`) are the tenth and eleventh tools on every domain subagent, and `write_report` (rag-s6, which embeds plots by id) is the redactor's ONLY tool — it exists on no other agent; plus the guarded `nativeSql` seam, registered only under `allowNativeSql: true`), `agent-runtime.ts` (`createAgentRuntime`: deepagents orchestrator + one `SubAgent` per domain + the redactor; the checkpointer is injected — `src/persistence/` composes the ONE pg pool behind Prisma Session rows and langgraph's `PostgresSaver`), `run-stream.ts` + `run-events.ts` (card 2's public streaming face the server consumes), `domain-subagents.ts` (the subagent registry: tools map over `DOMAIN_TOOL_NAMES` through a keyed `toolByName` map that is compile-checked for completeness), `skills/{analysis,reporting}` (**tracked** skill-group tree + `redactor.ts` — the seam below), `prompts/*.md` (**tracked** template files + `prompts-binding.ts`), `repl.ts` (injected io) and `stdio.ts` (readline over stdin/stdout/stderr). The app still owns **composition** of the metric layer: `src/services.ts` (the process-wide instance registry), `src/resolve-paths.ts`, `src/data-access.ts` (`openDataLayer()`), `src/embeddings.ts` (`buildEmbeddingFunction` — below), `src/company-context.ts` (below), `src/import-ops.ts` + `src/scripts/import-ops-data.ts` (its CLI), `src/scripts/import-docs-data.ts` (`db:docs:import`, below), and `src/persistence/` (`openPersistence`: one pool, two consumers — Prisma app data + agent checkpoints).
+- `apps/server` — LangChain/LangGraph/deepagents server whose entry point is the **API server** by default (`bun run start` serves REST + SSE on `PORT` behind `AGENTBI_API_TOKEN` bearer auth — `src/server/`: hono core over `Bun.serve`, sessions/titles REST, one SSE run stream with `: ping` heartbeats, reports/plots serving, SIGINT/SIGTERM graceful stop); `bun run start -- --cli` is the REPL (`--ask` one-shot inherited by it). `src/main.ts` (`bun run start`): resolves the paths, opens the data layer, calls `boot()` (the two-rung ladder), builds the agent runtime from the boot-published instances, and ends in the consumer the argv names — default → `src/server/serve.ts`, `--cli`/`--ask` → `src/agents/repl.ts` — interactive loop, or one `--ask "<question>"` one-shot (stdout carries ONLY what a consumer asked for: one-shot answers, SSE frames — boot's own log lines, `Metric layer root:` / `Serving N KPI(s)`, go to STDERR in every entry mode; exit 0/1). `src/boot.ts` owns the two-rung ladder. The **agent layer** lives under `src/agents/`: `chat-model.ts` (the conf roles → provider map: zen / google / ollama, keys from `.env`), `tools/` (the nine read-only reference-native KPI tools: `list_kpis` (domain-scoped factory), `get_kpi`, `describe_reference`, `read_reference`, `filter_reference`, `aggregate_reference`, `join_reference`, `sample_reference`, `describe_database`; `search_company_context` (rag-s4) and `create_plot` (the SVG plot renderer that writes under the conf `plots:` dir — `data/assets/plots` via the tracked conf) are the tenth and eleventh tools on every domain subagent, and `write_report` (rag-s6, which embeds plots by id) is the redactor's ONLY tool — it exists on no other agent; plus the guarded `nativeSql` seam, registered only under `allowNativeSql: true`), `agent-runtime.ts` (`createAgentRuntime`: deepagents orchestrator + one `SubAgent` per domain + the redactor; the checkpointer is injected — `src/persistence/` composes the ONE pg pool behind Prisma Session rows and langgraph's `PostgresSaver`), `run-stream.ts` + `run-events.ts` (card 2's public streaming face the server consumes), `domain-subagents.ts` (the subagent registry: tools map over `DOMAIN_TOOL_NAMES` through a keyed `toolByName` map that is compile-checked for completeness), `skills/{analysis,reporting}` (**tracked** skill-group tree + `redactor.ts` — the seam below), `prompts/*.md` (**tracked** template files + `prompts-binding.ts`), `repl.ts` (injected io) and `stdio.ts` (readline over stdin/stdout/stderr). The app still owns **composition** of the metric layer: `src/services.ts` (the process-wide instance registry), `src/resolve-paths.ts`, `src/data-access.ts` (`openDataLayer()`), `src/embeddings.ts` (`buildEmbeddingFunction` — below), `src/company-context.ts` (below), `src/import-ops.ts` + `src/scripts/import-ops-data.ts` (its CLI), `src/scripts/import-docs-data.ts` (`db:docs:import`, below), and `src/persistence/` (`openPersistence`: one pool, two consumers — Prisma app data + agent checkpoints).
 - `packages/config` — the metric layer's contract, reader and writer: `ConfigLoader` (`get` / `write` / `writeDomains`), the KPI + domain zod schemas, `conf.yaml`, SQL safety validation, `CONFIG_FORMAT_VERSION`, and the module-level `readConf(root)` reader (`getConf()` delegates to it; conf carries optional `embeddings: { provider, model }`, `reports: { path }` and `run: { slowTimeoutSec }` sections). Consumes nothing.
 - `packages/kpi-generator` — the metric layer's LLM half: data context, proposal prompts, execute-validate probe, retry grounding, the shared `CallBudget`, and the two generators — `generateDomains` (Stage A, the catalogue) and `generateKPIs` (Stage B, the KPIs) — which write through `ConfigLoader`. Consumes `config` + `data-integration` only; its `surface.test.ts` holds that line and **fails any `node:fs` or `js-yaml` import**.
 - `packages/data-integration` — standalone data layer: DuckDB (structured) + ChromaDB (documents), reference-based API. Its surface test holds a closed allowed export list plus **two sanctioned component exports for the server's tool surface**: `bindNamedParameters` (the one named→positional binder) and `assertSelectStatement` (the SELECT guard); internal SQL/id helpers (`quoteIdentifier`, `formatLiteral`, …) stay unexported. See its own `README.md` / `ARCHITECTURE.md`.
@@ -17,7 +17,7 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 - `bun --filter=<pkg> run <script>` — the form that works. **Always write `run`**: `bun --filter=config test` (no `run`) invokes Bun's *builtin* test runner at the repo root and sweeps every workspace test file (currently 612 across 45 files), not the package's script.
 - `bun run db:generate` / `db:migrate:prod` / `db:migrate:dev` — Prisma, filtered to apps/server. The Postgres schema is provisioned by **Prisma migrations** (`migrate deploy` = `db:migrate:prod`, run BEFORE first boot; `db push`/`db pull` are RETIRED — see docs/stories/persistence-prisma-migrations.md).
 - `bun run db:ops:import [schema.sql] [ops_db_export.xlsx]` — the operational import, and **nothing else**: KPI generation happens at boot, so this script has no trigger and no override. The two layer-regeneration overrides are `bun run start -- --force-kpi-gen` (rung 2 only: back up + clear `kpis/`, re-run Stage B) and `bun run start -- --force-domain-gen` (the cascade: both dirs archived **pre-clear** to `layer.bak`, everything regenerated, the layer never read first); see *KPI config* below.
-- `bun run db:docs:import [company_context_dir]` — the company-context (RAG) import: scans the directory top-level and ingests every supported file (md/txt/pdf/docx) into the single `company-context` Chroma collection, `replaceSource: true` per file (plain re-running is THE recovery; an edited file leaves no stale chunks). Inputs in precedence order: first positional arg → `DOCS_IMPORT_PATH` → `resolvePaths().docs`; the package script defaults to `../../data_example/company-context/`, no default in app code. Same **stop-the-server-first** DuckDB single-writer note as the ops import: sequence stop → import → start.
+- `bun run db:docs:import [company_context_dir]` — the company-context (RAG) import: scans the directory top-level and ingests every supported file (md/txt/pdf/docx) into the single `company-context` Chroma collection, `replaceSource: true` per file (plain re-running is THE recovery; an edited file leaves no stale chunks). Inputs in precedence order: first positional arg → `DOCS_IMPORT_PATH` → `resolvePaths().docs`; the package script defaults to `../../data/import/company-context/`, no default in app code. Same **stop-the-server-first** DuckDB single-writer note as the ops import: sequence stop → import → start.
 - `bun run infra:start` / `infra:stop` / `infra:down` / `infra:reset` — docker compose: postgres:18, chromadb, ollama (requires NVIDIA GPU), otel-collector, zipkin.
 - `bun run lint` is a **no-op**: no package defines it, so Turbo resolves 4 packages, matches 0 tasks, warns, and **exits 0**. There is no linter in this repository. `bun run dev` is NOT a no-op: `apps/server` defines `dev: bun run src/main.ts` — the same thing `start` runs, without any watch or reload (a live-smoke lesson: Turbo resolves 1 task here, not 0).
 - `bun run check-types` is **green for all four packages** (since the rag series' first slice): the pre-existing TS7016 error (`pdf-parse` ambient reference, once the early blocker) is gone, and with it the "server:check-types is never reached" story. The per-package form still works; `bun --filter=data-integration run check-types` is that package's own gate.
@@ -32,10 +32,23 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 
 ## Env & infra gotchas
 
-- `.env` files are gitignored. Root `.env` and `apps/server/.env` hold identical keys (template: `apps/server/.example_env`: LLM keys + `LLM_MODEL`, `DATABASE_PROVIDER`, `DATABASE_URL`/`POSTGRES_*`, `CHROMA_*`). Bun/dotenv load `.env` from the **current working directory**, so cwd decides which one applies; docker compose only reads root `.env` (`${POSTGRES_*}` interpolation). `db:ops:import` runs from `apps/server`, so it reads `apps/server/.env`.
+- **`.env` is ONE file at the repo root**, gitignored (the `apps/server/.env` is a SYMLINK →
+  `../../.env` — a one-time dev setup step, never a second real file). Template: the root `.example_env`
+  (LLM keys + `DATABASE_URL`/`POSTGRES_*`, `CHROMA_*`, and the FIVE cwd-relative path keys:
+  `CONFIG_ROOT`, `DUCKDB_PATH`, `OPS_SCHEMA_PATH`, `OPS_EXCEL_PATH`, `DOCS_IMPORT_PATH`). Bun/dotenv load
+  `.env` from the **current working directory** — that is WHY `apps/server/.env` is a symlink and why every
+  path key is spelled `../../data/…`: the key file and the values are identical in dev (cwd `apps/server`)
+  and prod (cwd `/app/apps/server`).
+- **The cwd constraint is load-bearing.** All five path keys resolve `../../data` against the process cwd.
+  Dev entries run with cwd `apps/server`, prod with `/app/apps/server` — both land on the tree under the
+  repo root (`data/`, bind-mounted at `/app/data` in prod). Running an entry from the REPO ROOT resolves
+  `../../data` two levels ABOVE the repo — and a cold start there would generate a layer there. Boot logs
+  the resolved `Metric layer root:` line, so a wrong-cwd run is catchable in the log.
+- `DUCKDB_PATH` defaults to `<cwd>/data/bi.db` (the resolver default is unchanged); the operator reality
+  comes from the root `.env`, which sets it to `../../data/duckdb/bi.db`. Run scripts from `apps/server`
+  (the documented cwd) or set values explicitly.
+- **Never open `data/duckdb/bi.db` directly to measure anything.** A read-only DuckDB open replays and then checkpoints the WAL, which **rewrites the main file**. Copy the file *and* any `.wal` to `/tmp` first and use absolute paths.
 - Anything that initializes the data layer (server startup, `db:ops:import`) heartbeats ChromaDB on init — run `bun run infra:start` first. The **fact stands** even though `ServiceContext` is gone: it is now `openDataLayer()`, which builds with `strictEngines: true` and opens both engines eagerly. So it also applies to any tool that calls `getDataLayer()`. `openDataLayer` itself only *constructs*; the engines open on first use, so importing the module is free.
-- `DUCKDB_PATH` defaults to `./data/bi.db` relative to cwd; run scripts from a consistent directory or set it explicitly.
-- **Never open `apps/server/data/bi.db` directly to measure anything.** A read-only DuckDB open replays and then checkpoints the WAL, which **rewrites the main file**. Copy the file *and* any `.wal` to `/tmp` first and use absolute paths.
 - **Generation needs `OPENCODE_API_KEY`**, for the OpenCode Zen endpoint (`packages/kpi-generator/src/llm.ts`); the model id is a parameter. `GOOGLE_API_KEY` and `LLM_MODEL` are **not** consulted by this path. The key is read from `process.env`, and a missing key **throws by design** rather than falling back. It is read **lazily by `boot`** (`createLlm` runs only inside a generating stage), so a generating-free boot needs no key — and a wrong key is still discovered on a generating `bun run start`, not by `db:ops:import` or `db:docs:import`. **The LLM also runs at query time now:** each `ask()` is an orchestrator model call (conf `llm.orchestrator`) plus per-delegation subagent model calls (conf `llm.subagents`), built by `src/agents/chat-model.ts`, whose provider map reads the role's key **eagerly at runtime construction — after boot** — across THREE roles (orchestrator, subagents, and — since the redactor — `reportWriter`; the header comment in `src/main.ts` states it) and a missing key fails there, naming it (`OPENCODE_API_KEY` for zen, `GOOGLE_API_KEY` for google; ollama needs none).
 - **RAG gotchas (embeddings).** No conf `embeddings:` section → chroma's **default** embedding function downloads ~86 MB of ONNX MiniLM on **first use**. Conf WITH the section → the EF is the conf-named **ollama** transport (`src/embeddings.ts`), so **ollama is needed at query time too**, and the model (`embeddinggemma-2` per `conf.example`) must be **pulled** on the compose ollama first (see that file's operator step). Main threads one EF through the layer at startup, so ingest-time and query-time embeddings share one identity — swapping the model later without re-importing leaves two models in one collection.
 - `@/*` is declared in `packages/data-integration/tsconfig.json` and used by **zero files**. Do not read any failure as an alias problem.
@@ -47,13 +60,17 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 
 ## KPI config (the metric layer)
 
-- `apps/server/config/kpis/` is a **multi-file directory of files by convention, not by invariant**:
-  `domains/<domain-id>.yaml` and `kpis/<kpi-id>.yaml` (one per file, with a `domain` reference).
-  **The domain catalogue is tracked, hand-authored YAML** — `apps/server/config/kpis/domains/*.yaml`
+- `data/config/kpis/` is a **multi-file directory of files by convention, not by invariant**:
+  `domains/<domain-id>.yaml` and `kpis/<kpi-id>.yaml` (one per file, with a `domain` reference), and
+  **`conf.yaml` sits INSIDE the layer root** beside them (the `data-root-one-mount` card moved it down;
+  `ConfigLoader` reads `join(root,"conf.yaml")` + `join(root,"domains"|"kpis")`).
+  **The domain catalogue is tracked, hand-authored YAML** — `data/config/kpis/domains/*.yaml`
   is in git (the six thesis domains), so a fresh clone boots without generating one, and `boot` never
   deletes the catalogue outside an explicit operator cascade. **The whole layer is tracked since
   73f6306** — `conf.yaml`, `generated.log`, `kpis/*.yaml` (27) and `domains/*.yaml` (6) are all in
-  git (35 files); **only `config/kpis/layer.bak`, `reports/` and `plots/` are ignored** (apps/server/.gitignore), so
+  git (35 files, relocated to the repo-root `data/` tree by the data-root card); **the mutable
+  siblings are ignored** (root `.gitignore`: `/data/duckdb/`, `/data/assets/`, `/data/import/`,
+  `/data/config/kpis/layer.bak/`), so
   a fresh clone boots as-is and regeneration is flag-only. `conf.yaml` is **REQUIRED for boot**: it
   holds the seed (`domains.count`, 1..9 — **load-bearing again**, rung 1's catalogue seed — and
   optional `domains.names`) plus the **required `llm:` section — four roles** (`orchestrator`,
@@ -90,8 +107,8 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
   populated root and under-report it for the life of the process, with no reload to correct it.
 - `db:ops:import` runs the operational import and **nothing else** — generation lives in boot's two
   rungs. Inputs in precedence order: the first two positional CLI args, then `OPS_SCHEMA_PATH` /
-  `OPS_EXCEL_PATH`, then the **package script's** default of `../../data_example/…`. There is no
-  default in app code, because `data_example/` is untracked and a fresh clone does not have it.
+  `OPS_EXCEL_PATH`, then the **package script's** default of `../../data/import/…`. There is no
+  default in app code, because `data/import/` is untracked and a fresh clone does not have it.
   The script has no overrides; the layer overrides are `--force-kpi-gen` (rung 2 only) and
   `--force-domain-gen` (cascade).
 - **Two rungs, one budget.** One `CallBudget` of 30 spans both rungs (rung 1's worst case is 3 calls —
@@ -125,7 +142,8 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
   `/analysis/` (`bi-analysis`, `data-references`, `decision-support`, `plotting`) on every domain subagent, `/reporting/` (`reporte-ejecutivo`,
   `reporte-anomalias`, `reporte-bajo-demanda`) on the redactor; the orchestrator gets none. The redactor
   (`redactor.ts`) is the runtime's first agent-reachable disk write: `write_report` composes an `.md`
-  report into `conf.reports.path` (or the resolved `apps/server/reports` default) — the file write lives
+  report into `conf.reports.path` (the tracked conf points it at `../../data/assets/reports`,
+  cwd-relative; the fallback default without the section would be `<cwd>/reports`) — the file write lives
   in the tool, so no subagent `permissions` array is declared anywhere (any declared array would REPLACE
   the inherited deny-write rule set).
 - **The RAG composition (`src/embeddings.ts`, `src/company-context.ts`).** `buildEmbeddingFunction(conf)`
@@ -139,18 +157,21 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 ## Docker deployment (deploy artifacts; dev infra untouched)
 
 - Artifacts: root `Dockerfile` (multi-stage builder → runtime), `.dockerignore`
-  (mandatory — the build context carries live `.env` files, `data/bi.db`+WAL,
-  `reports/`, `plots/`, `apps/server/config/`), and `docker-compose.deploy.yml`
+  (mandatory — the build context carries live `.env` files and the whole mutable `data/` tree:
+  `.env*`/`**/.env*` + ONE `data/` rule exclude them; the bind mount shadows any baked copy, so
+  nothing under `data/` is baked), and `docker-compose.deploy.yml`
   (= THE deploy stack; the dev `docker-compose.yml` stays infra-only and must
-  remain untouched). See `docs/stories/docker-sameorigin-deployment.md`.
+  remain untouched). See `docs/stories/docker-sameorigin-deployment.md` (+ the
+  data-root postscript appended there).
 - Pins: `oven/bun:1.4.3-debian` on BOTH Docker stages (glibc only — chromadb@3.5 native bindings have
   no musl variants), `postgres:18.3`, `chromadb/chroma:1.0.0` (matches the JS
   client `^3.5`), `ollama/ollama:0.40.3`. Never alpine.
-- `/data` named-volume ownership: the image bakes `RUN mkdir -p /data && chown
-  bun:bun /data` BEFORE `USER bun`, so an empty named volume first-inits with
-  that ownership (DuckDB file, reports, plots all live under `/data` with no
-  entrypoint script). Bind mounts `./config` + `./import-data` are NOT covered —
-  they need host uid-1000 alignment (or compose `user:`).
+- **Prod topology: ONE bind mount `./data:/app/data`** (the three-mount era — `app_data` named volume
+  + `./config` + `./import-data` binds — is retired). Every path key in `.env-deploy` is cwd-relative
+  (`../../data/…`) and with WORKDIR `/app/apps/server` all resolve inside the mount. Ownership is the
+  HOST's statement: `chown -R 1000:1000 ./data` (uid 1000 = the container `bun` user); a mismatch
+  causes EACCES on regen staging — compose `user:` is the escape hatch. Nothing is baked and the image
+  bakes no `/data` mkdir/chown (the named-volume trick is retired with the named volume).
 - Lifecycle is EXPLICIT one-shot commands, no entrypoint script: `db:migrate:prod` (Postgres schema — run BEFORE first boot),
   imports (stop the app first — DuckDB single-writer), and the self-terminating
   regen one-shot `run --rm -T app bun run start -- --force-kpi-gen --cli <

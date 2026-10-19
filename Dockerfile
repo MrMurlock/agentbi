@@ -44,10 +44,10 @@ WORKDIR /app
 # runtime reads it without a --chown.
 COPY --from=build /app /app
 
-# ── BINDING (verified): mkdir / needs root. RUN executes as the active USER,
-# so this ownership must happen BEFORE `USER bun` so named-volume first-init
-# inherits the (bun:bun, uid 1000) ownership into an empty /data volume.
-RUN mkdir -p /data && chown bun:bun /data
+# ── No ownership trick is baked: the old `mkdir /data && chown` line existed
+# ONLY to seed a named `app_data` volume's first-init ownership, and that
+# volume is retired — the single bind `./data:/app/data` keeps host ownership,
+# stated once by the host: `chown -R 1000:1000 ./data`.
 
 WORKDIR /app/apps/server
 EXPOSE 3000

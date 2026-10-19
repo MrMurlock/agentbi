@@ -43,9 +43,9 @@ describe("resolvePaths", () => {
 
 	test("the two defaults are the ones the app has always used", () => {
 		// Named separately from the shape above because these two strings are the
-		// contract with the operator: `apps/server/config/kpis` is the layer root
-		// `ConfigLoader` is given, and `apps/server/data/bi.db` is the file
-		// the (now-deleted) marker suite asserted it sat beside.
+		// resolver's DEFAULTS (env overrides them; the data-root card routes the
+		// operator through the root `.env` — the default itself is deliberately
+		// never changed, and these pins hold it still.
 		const { root, dataFile } = resolvePaths({}, BASE);
 		expect(root.endsWith("/config/kpis")).toBe(true);
 		expect(dataFile.endsWith("/data/bi.db")).toBe(true);
@@ -54,8 +54,8 @@ describe("resolvePaths", () => {
 	test("the import inputs have no app-code default: unset reads as undefined", () => {
 		// The assertion that would have caught the four deleted literals. A default
 		// restored here would resolve against whatever base the process happened to
-		// have, which is how `./data_example/schema.sql` came to name a file under
-		// `apps/server/` that does not exist.
+		// have, which is how a defaulted import-input path came to name a file
+		// beside a config root that does not exist.
 		const { schema, excel, docs } = resolvePaths({}, BASE);
 		expect(schema).toBeUndefined();
 		expect(excel).toBeUndefined();
@@ -95,9 +95,10 @@ describe("resolvePaths", () => {
 	});
 
 	test("a blank value reads as unset, for all five", () => {
-		// `apps/server/.example_env` ships `KEY=""`, so a copied env file is full
-		// of empty strings. Without this, `CONFIG_ROOT=""` resolves to a root of
-		// `""` and the operator's only clue is a message about a missing root.
+		// The root `.example_env` ships its unconfigured keys as `KEY=""`, so a
+		// copied env file is full of empty strings. Without this, `CONFIG_ROOT=""`
+		// would resolve to a root of `""` and the operator's only clue is a message
+		// about a missing root.
 		expect(
 			resolvePaths(
 				{ CONFIG_ROOT: "", DUCKDB_PATH: "   ", OPS_SCHEMA_PATH: "", OPS_EXCEL_PATH: "  ", DOCS_IMPORT_PATH: "\t" },

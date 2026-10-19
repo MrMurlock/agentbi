@@ -423,7 +423,7 @@ describe("boot — rung 1 and the shared budget", () => {
 	 */
 	test("a tracked catalogue skips rung 1 byte-identically, and only Stage B charges", async () => {
 		const root = missingRoot();
-		const committed = resolve(import.meta.dir, "..", "..", "config", "kpis", "domains");
+		const committed = resolve(import.meta.dir, "..", "..", "..", "..", "data", "config", "kpis", "domains");
 		mkdirSync(join(root, "domains"), { recursive: true });
 		cpSync(committed, join(root, "domains"), { recursive: true });
 		const before = fileBytes(join(root, "domains"));
@@ -713,13 +713,14 @@ describe("boot — --force-domain-gen (the cascade)", () => {
 
 describe("boot — the committed catalogue", () => {
 	/**
-	 * The tracked catalogue: exactly the six thesis domains, on disk at the
-	 * default CONFIG_ROOT, parseable by a fresh `ConfigLoader`. The files land
-	 * through the gitignore exception, so a fresh clone starts from the layer the
-	 * thesis describes and rung 1 stays a fallback.
+	 * The tracked catalogue: exactly the six thesis domains, on disk at
+	 * `data/config/kpis` (the layer moved there whole — conf.yaml beside
+	 * domains/ and kpis/), parseable by a fresh `ConfigLoader`. The layer stays
+	 * git-tracked under the repo-root `data/` tree, so a fresh clone starts
+	 * from the layer the thesis describes and rung 1 stays a fallback.
 	 */
 	test("the committed domain catalogue is the six thesis domains, and it parses", async () => {
-		const committed = resolve(import.meta.dir, "..", "..", "config", "kpis", "domains");
+		const committed = resolve(import.meta.dir, "..", "..", "..", "..", "data", "config", "kpis", "domains");
 		expect(readdirSync(committed).sort()).toEqual([
 			"abastecimiento.yaml",
 			"comercial.yaml",
@@ -730,8 +731,9 @@ describe("boot — the committed catalogue", () => {
 		]);
 
 		// Parse through the real loader, on a temp root seeded from the committed
-		// files — the layer is TRACKED (73f6306); only layer.bak and reports/ are
-		// ignored. Seeded to a temp root so the committed files are asserted, not relied on.
+		// files — the layer is TRACKED (73f6306, now at `data/config/kpis`); only
+		// the mutable data/ trees are ignored. Seeded to a temp root so the
+		// committed files are asserted, not relied on.
 		const root = tempDir("committed-cat-");
 		mkdirSync(join(root, "domains"), { recursive: true });
 		cpSync(committed, join(root, "domains"), { recursive: true });

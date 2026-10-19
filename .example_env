@@ -1,0 +1,50 @@
+### AGENTBI API (the `bun run start` default; `--cli` runs the REPL and pays neither key) ###
+# The single static bearer token every /api route demands:
+# `Authorization: Bearer <AGENTBI_API_TOKEN>`. Empty/unset = "not configured"
+# and the server-mode boot FAILS NAMING THE KEY (same posture as the LLM keys).
+AGENTBI_API_TOKEN=""
+# The API's port. Empty/unset → 3000.
+PORT=""
+
+### LLM ###
+OLLAMA_API_KEY=""
+OPENAI_API_KEY=""
+ANTHROPIC_API_KEY=""
+GOOGLE_API_KEY=""
+OPENCODE_API_KEY=""
+
+### DATABASE ###
+DATABASE_PROVIDER=""
+POSTGRES_DB=agentbi
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=postgres
+POSTGRES_PORT=5432
+DATABASE_URL="postgresql://postgres:postgres@localhost:5432/agentbi?schema=public"
+
+### WHERE THE METRIC LAYER AND THE DATABASE LIVE ###
+# The one statement of both, read by src/resolve-paths.ts: values are taken
+# verbatim, and a relative one resolves against the process cwd — so these
+# spellings (relative to apps/server) land on the repo-root data/ tree in dev
+# and on the same tree through the prod mount, which is why one file serves both.
+CONFIG_ROOT=../../data/config/kpis
+DUCKDB_PATH=../../data/duckdb/bi.db
+
+### OPERATIONAL IMPORT INPUTS ###
+# Supplied by the db:ops:import / db:docs:import scripts, whose package-script
+# defaults point at the same data/import/ tree (cwd-relative from apps/server).
+# The scripts' first positional arguments override these.
+OPS_SCHEMA_PATH=../../data/import/schema.sql
+OPS_EXCEL_PATH=../../data/import/ops_db_export.xlsx
+DOCS_IMPORT_PATH=../../data/import/company-context/
+
+### RAG ###
+CHROMA_HOST=localhost
+CHROMA_PORT=8000
+CHROMA_TLS=false
+CHROMA_DATABASE=agentbi
+
+### Langsmith ###
+LANGSMITH_TRACING=false
+LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+LANGSMITH_API_KEY=
+LANGSMITH_PROJECT="tesis-agentbi"

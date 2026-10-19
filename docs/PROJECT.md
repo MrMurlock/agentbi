@@ -12,7 +12,7 @@ Build an AI agent (thesis project) that answers business-intelligence questions 
 
 ## Problem
 
-Non-analysts cannot query operational systems directly, and an LLM writing arbitrary SQL at query time is unreliable and unsafe. AgentBI constrains the LLM to a vetted metric layer: domain-organized KPIs with fixed, parameterized SQL, so answers are grounded in vetted queries and results carry visualization metadata. The metric layer itself is produced by the system: at boot an LLM proposes the domain catalogue from the imported data, then proposes KPIs against exactly that catalogue, each proposal's SQL is executed against the data, and only what returns rows is committed — so no KPI/SQL expertise is required per dataset. **The layer is machine-written and ships tracked** (`apps/server/config/kpis/`: the hand-authored domain catalogue, the 27 KPI files, the generation log and the boot conf, all committed since 73f6306), so the first boot on a fresh clone **serves**; regeneration runs only through the two `--force-*` flags.
+Non-analysts cannot query operational systems directly, and an LLM writing arbitrary SQL at query time is unreliable and unsafe. AgentBI constrains the LLM to a vetted metric layer: domain-organized KPIs with fixed, parameterized SQL, so answers are grounded in vetted queries and results carry visualization metadata. The metric layer itself is produced by the system: at boot an LLM proposes the domain catalogue from the imported data, then proposes KPIs against exactly that catalogue, each proposal's SQL is executed against the data, and only what returns rows is committed — so no KPI/SQL expertise is required per dataset. **The layer is machine-written and ships tracked** (`data/config/kpis/`: the hand-authored domain catalogue, the 27 KPI files, the generation log and the boot conf, all committed since 73f6306), so the first boot on a fresh clone **serves**; regeneration runs only through the two `--force-*` flags.
 
 ## Users / stakeholders
 
@@ -24,7 +24,7 @@ Non-analysts cannot query operational systems directly, and an LLM writing arbit
 
 ### In scope
 
-- KPI metric layer: per-domain/per-KPI configuration under `apps/server/config/kpis/` (6 fixed, committed domain files; **one machine-written file per KPI, and no hand-written KPI set**), owned by `packages/config`.
+- KPI metric layer: per-domain/per-KPI configuration under `data/config/kpis/` (6 fixed, committed domain files; **one machine-written file per KPI, and no hand-written KPI set**), owned by `packages/config`.
 - Autonomous KPI generation: data context (relations, columns, statistics, observed value sets), LLM proposal per domain, execution-validated against the real data, targeted retry on the engine's own error text, committed through `ConfigLoader.write` (`packages/kpi-generator`). See `docs/adr/0004` (superseded) and `docs/research/server-adoption-blockers.md`.
 - Configuration infrastructure: YAML layout reader/writer, zod validation, SQL syntax validation, explicit visualization types only (no auto-recommendation).
 - Data layer (`packages/data-integration`): DuckDB (structured) + ChromaDB (documents) with a reference-based API.
@@ -41,7 +41,7 @@ Non-analysts cannot query operational systems directly, and an LLM writing arbit
 
 ## Constraints
 
-- Operational schema is fixed (`data_example/schema.sql`); KPIs must be derivable from it.
+- Operational schema is fixed (`data/import/schema.sql`); KPIs must be derivable from it.
 - Answers must come from the vetted KPI layer, not ad-hoc SQL (safety + reliability constraint): the runtime LLM selects and parameterizes KPIs; it never writes SQL at query time. At generation time it may propose SQL, but a proposal reaches the config only after executing against the real data and returning rows. **This is a weaker bar than it looks**: DuckDB does not validate enum membership on a `VARCHAR` column, so a wrong `IN` list returns a plausible row count and passes. The generation parameters are most of the bar too — a pre-data date window rejected 16 of 21 candidates for a reason unrelated to the model.
 - Visualization types are explicitly configured per KPI, never inferred.
 - Cloud LLM for generation (OpenCode Zen endpoint, `OPENCODE_API_KEY`, model id a parameter); local-first via Ollama remains a configured alternate for the runtime. **The LLM runs at query time now** — every `ask()` is an orchestrator call plus per-delegation subagent calls (conf `llm.*`); generation-time SQL execution stays as described above.

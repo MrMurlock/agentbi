@@ -326,3 +326,44 @@ Failure to serve an exact `embeddinggemma` pull, uid-mismatched bind mounts,
 single-writer import ordering, and the `/data` ownership bake are untouched by
 this decision.
 
+
+---
+
+## POSTSCRIPT (2026-10-19) — superseded by the data-root card (`docs/stories/data-root-one-mount.md`)
+
+This card described the THREE-mount deploy topology; it ran until the data-root
+card collapsed it. What changed, pointers only — the body above stays as
+written (it is its own slice's history):
+
+1. **One runtime mount**: `./data:/app/data` (single bind) replaces all three —
+   the `app_data:/data` named volume, the `./config:/app/apps/server/config`
+   operator-layer bind, and the `./import-data:/import-data:ro` bind. The whole
+   repo-root `data/` tree is the runtime state: tracked layer at
+   `data/config/kpis/` (conf.yaml included), `data/duckdb/`, `data/import/`,
+   `data/assets/{reports,plots}`.
+2. **The `/data` ownership bake is retired**: the `RUN mkdir -p /data && chown
+   bun:bun /data` line (which this card did NOT introduce but its compose used,
+   named-volume first-init) is deleted — with a named bind mount, ownership is
+   the HOST's statement: `chown -R 1000:1000 ./data` (uid 1000 = container
+   `bun`).
+3. **Path keys moved to `.env-deploy`, cwd-relative** (same values as dev's
+   root `.env`: `CONFIG_ROOT=../../data/config/kpis`, `DUCKDB_PATH=…
+   ../../data/duckdb/bi.db`, `OPS_*`/`DOCS_*` → `../../data/import/…`); with
+   cwd `/app/apps/server` they all land inside the mount. `compose environment:`
+   keeps only `CHROMA_HOST`/`OLLAMA_BASE_URL`; the old `DUCKDB_PATH=/data/bi.db`
+   entry is gone. In-place upgrade: move `./config/` → `./data/config/`,
+   `./import-data/` → `./data/import/`, `chown -R 1000:1000 ./data`, then `up`
+   — README carries the full "Upgrading from the three-mount layout" steps.
+4. **`DATABASE_URL` host is `postgres`** (the compose service name), not
+   localhost — the healthcheck cannot go green otherwise.
+5. **Conf `reports:`/`plots:` spellings changed**: this card's
+   `/data/reports` + `/data/plots` container-absolute conf keys are superseded
+   by `../../data/assets/reports` + `../../data/assets/plots` — cwd-relative,
+   IDENTICAL to dev, so one conf.yaml serves both.
+6. **`.dockerignore`**: one `data/` rule excludes the whole tree from the build
+   context (replacing this card's `apps/server/config` + runtime-data block);
+   an image run without the mount fails loudly at boot, which is honest.
+7. **The regen one-shot keeps its shape and contract** (`-T` + `< /dev/null`
+   both load-bearing) — staging now happens inside the mount
+   (`/app/data/config/kpis`), so the archive/rename stays same-filesystem
+   (atomic).

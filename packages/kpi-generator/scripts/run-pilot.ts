@@ -512,7 +512,7 @@ await runPilot({
 	maxCandidates: Number(argOf("max-candidates", "5")),
 	valuesLimit: Number(argOf("values-limit", "25")),
 	maxValueChars: Number(argOf("max-value-chars", "65536")),
-	configPath: argOf("config", `${repoRoot}apps/server/config/kpis`),
+	configPath: argOf("config", `${repoRoot}data/config/kpis`),
 	verbose: process.argv.includes("--verbose"),
 	dialectNote: !process.argv.includes("--no-dialect-note"),
 });

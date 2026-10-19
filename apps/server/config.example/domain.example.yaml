@@ -1,7 +1,7 @@
 # =============================================================================
 # A domain DEFINITION — FORMAT REFERENCE ONLY.
 #
-# The real catalogue is ALREADY COMMITTED at `apps/server/config/kpis/domains/`
+# The real catalogue is ALREADY COMMITTED at `data/config/kpis/domains/`
 # (six thesis domains: abastecimiento, comercial, devoluciones, fulfillment,
 # inventario, rentabilidad). Do NOT merge this file into that directory: a
 # domain here is a compiled `SubAgent` (name, prompt, tool scope), so adding a

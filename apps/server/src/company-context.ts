@@ -50,7 +50,7 @@ const SUPPORTED_EXTENSIONS: Record<string, DocumentSourceType> = {
  * that the ops script filters out of its positionals are skipped here too),
  * else the passed `docsPath` — which the only production caller supplies from
  * `resolvePaths().docs`. When neither exists the operation fails HERE, naming
- * `DOCS_IMPORT_PATH`: there is no default in app code (`data_example/` is
+ * `DOCS_IMPORT_PATH`: there is no default in app code (`data/import/` is
  * untracked; a fresh clone has nothing to name). Env is read only by
  * `resolvePaths` — never here — so tests inject values and `process.env` never
  * enters a suite.
@@ -61,7 +61,7 @@ export function resolveDocsImportTarget(argv: string[], docsPath?: string): stri
 	if (target === undefined || target.trim() === "") {
 		throw new Error(
 			"The company-context import needs an input directory: pass one as the first argument, or set " +
-				"`DOCS_IMPORT_PATH` in the environment. There is no default in app code — data_example/ is " +
+				"`DOCS_IMPORT_PATH` in the environment. There is no default in app code — data/import/ is " +
 				"untracked, so a fresh clone has nothing to name. Running through `bun run db:docs:import` " +
 				"supplies one.",
 		);
@@ -90,7 +90,7 @@ export function scanCompanyContextFiles(dir: string): CompanyContextScan {
 		throw new Error(
 			`The company-context directory does not exist: "${dir}". Create the corpus there, or point ` +
 				"`DOCS_IMPORT_PATH` at the company-context directory — the package script's default is a " +
-				"relative path that only resolves for a clone holding `data_example/` at the repository root.",
+				"relative path into the untracked `data/` tree, which a fresh clone does not carry.",
 		);
 	}
 

@@ -79,7 +79,7 @@ if (databaseUrl === undefined) {
 	// (G1: the env read stays process.env — no accessor spelling anywhere).
 	throw new Error(
 		"DATABASE_URL is not set — persistence (Session rows + agent checkpoints) needs it. " +
-			"Copy apps/server/.example_env into .env and set the key (Bun loads .env from cwd).",
+			"Copy root .example_env into .env and set the key (Bun loads .env from the cwd).",
 	);
 }
 

@@ -33,21 +33,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # Finder (MacOS) folder config
 .DS_Store
 
-# The two generated-output roots the layer holds: a cascade's pre-clear
-# archive and the redactor's delivered reports (.md files the future frontend
-# will render). Everything else under the metric layer — conf.yaml,
-# generated.log, the domains catalogue and the KPI files — is tracked in git.
-config/kpis/layer.bak
-
-# Reports the redactor's write_report tool delivers (.md files the future
-# frontend will render): generated user deliverables, like the layer above.
-reports/
-
 # The Prisma client generated into the source tree by `db:generate`
 # (`src/infra/db/generated/prisma`, biome-ignored, never edited): build
 # output, not source.
 src/infra/db/generated/
-
-# SVG renders the domain subagents' create_plot tool composes: generated
-# artifacts, like reports/ above.
-plots/

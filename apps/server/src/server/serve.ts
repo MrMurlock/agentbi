@@ -64,8 +64,9 @@ export function apiTokenFrom(env: NodeJS.ProcessEnv = process.env): string {
 	const token = (env["AGENTBI_API_TOKEN"] ?? "").trim();
 	if (token === "") {
 		throw new Error(
-			"AGENTBI_API_TOKEN is not set: the API's bearer token lives in .env (root and apps/server, the " +
-				"two-file convention; empty counts as not configured). Copy apps/server/.example_env into .env.",
+			"AGENTBI_API_TOKEN is not set: the API's bearer token lives in the root .env — apps/server/.env " +
+				"is a symlink to it, so Bun's cwd load in either environment resolves to the ONE file (empty " +
+				"counts as not configured). Copy the root .example_env into .env and fill it in.",
 		);
 	}
 	if (!TOKEN_CHARSET.test(token)) {

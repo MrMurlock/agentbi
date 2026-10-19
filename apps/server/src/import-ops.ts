@@ -66,7 +66,7 @@ export type ImportedTables = Record<string, DataReference>;
  * Both paths are **required and have no default**: the caller resolves them, and
  * the `db:ops:import` package script's `OPS_SCHEMA_PATH` / `OPS_EXCEL_PATH` are
  * where a default lives. An absent path is reported by name by the caller, because
- * the alternative — a `./data_example/…` literal — resolved against
+ * the alternative — a literal for the untracked sample tree — resolved against
  * `apps/server/` and named a file that was never there.
  */
 export async function importOperationalData(

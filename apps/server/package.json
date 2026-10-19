@@ -11,8 +11,8 @@
 		"test": "bun test src",
 		"dev": "bun run src/main.ts",
 		"start": "bun run src/main.ts",
-		"db:ops:import": "OPS_SCHEMA_PATH=${OPS_SCHEMA_PATH:-../../data_example/schema.sql} OPS_EXCEL_PATH=${OPS_EXCEL_PATH:-../../data_example/ops_db_export.xlsx} bun run src/scripts/import-ops-data.ts",
-		"db:docs:import": "DOCS_IMPORT_PATH=${DOCS_IMPORT_PATH:-../../data_example/company-context/} bun run src/scripts/import-docs-data.ts",
+		"db:ops:import": "OPS_SCHEMA_PATH=${OPS_SCHEMA_PATH:-../../data/import/schema.sql} OPS_EXCEL_PATH=${OPS_EXCEL_PATH:-../../data/import/ops_db_export.xlsx} bun run src/scripts/import-ops-data.ts",
+		"db:docs:import": "DOCS_IMPORT_PATH=${DOCS_IMPORT_PATH:-../../data/import/company-context/} bun run src/scripts/import-docs-data.ts",
 		"smoke:pg": "bun run src/scripts/smoke-pg.ts"
 	},
 	"devDependencies": {

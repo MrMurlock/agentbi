@@ -867,3 +867,17 @@ The line-level table lives in **`docs/tasks/server-boot-pipeline/00-affected-doc
 here is the decision those documents encode: **the fixed-database invariant, the one-bit flag trigger,
 two-stage generation, the untracked layer root, `ConfigLoader` owning `conf.yaml`, and the simple
 backup** — recorded in one new ADR that lands with slice 4.
+
+---
+
+## POSTSCRIPT (2026-10-19) — layout superseded by `docs/stories/data-root-one-mount.md`
+
+The resolver CONTRACT this card establishes is unchanged (env verbatim over
+base; defaults `join(base,"config","kpis")` / `join(base,"data","bi.db")`; no
+app-code default for the import inputs). What relocated, pointers only: the
+tracked layer now lives at the repo-root `data/config/kpis/` (conf.yaml INSIDE
+the root), DuckDB at `data/duckdb/bi.db`, import inputs at `data/import/` —
+routed entirely by the root `.env` (the ONE env file; `apps/server/.env` is a
+symlink to it) whose five path keys are cwd-relative, and by the package
+scripts' `../../data/import/…` defaults. The template is the root
+`.example_env`; there is no `apps/server/.example_env` anymore.

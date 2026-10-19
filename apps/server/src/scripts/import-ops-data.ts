@@ -13,9 +13,9 @@
  *
  * The import inputs are the operator's, in that order: the two positional arguments,
  * then `OPS_SCHEMA_PATH` / `OPS_EXCEL_PATH`, then the default in the `db:ops:import`
- * package script. **There is no default in this file** — the `./data_example/…`
- * literal that used to be here resolved against this process's cwd, `apps/server/`,
- * where that directory has never existed.
+ * package script (`../../data/import/…`, cwd-relative). **There is no default in
+ * this file** — one that resolved against this process's cwd, `apps/server/`,
+ * has never named a real directory here.
  *
  * Usage: bun run db:ops:import [schema.sql] [ops_db_export.xlsx]
  */
@@ -43,7 +43,7 @@ async function main(): Promise<void> {
 			.join(" and ");
 		throw new Error(
 			`The operational import needs ${missing}: pass them as the first two arguments, or set them in the ` +
-				"environment. There is no default in app code — data_example/ is untracked, so a fresh clone has " +
+				"environment. There is no default in app code — data/import/ is untracked, so a fresh clone has " +
 				"nothing to name. Running through `bun run db:ops:import` supplies one.",
 		);
 	}

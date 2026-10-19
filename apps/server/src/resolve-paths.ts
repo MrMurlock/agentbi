@@ -3,8 +3,8 @@
  *
  * One function, nine answers. Before this module the app had *three* answers to
  * "where is it": `config-path.ts` for the metric-layer root, a relative
- * `./data_example/…` literal inside the composition for the import inputs, and
- * `data-integration`'s own `DUCKDB_PATH`-or-`./data/bi.db` schema default for
+ * untracked-sample-tree literal inside the composition for the import inputs,
+ * and `data-integration`'s own `DUCKDB_PATH`-or-`./data/bi.db` schema default for
  * the database file. Three is how the process that serves the layer and the
  * process that generates it come to read and write different ones without either
  * noticing — and the second of those was wrong already, resolving against
@@ -34,17 +34,18 @@ export interface ResolvedPaths {
 	/**
 	 * The operational schema script, or `undefined` when it is not configured.
 	 *
-	 * Undefined on purpose. `data_example/` is untracked and unignored, so a fresh
-	 * clone has nothing to name, and a literal that resolves against the wrong
-	 * base is a path that does not exist. The default lives in the package script.
+	 * Undefined on purpose. `data/import/` is untracked (the repo-root data tree
+	 * ships the tracked metric layer, never the operator's import inputs), so a
+	 * fresh clone has nothing to name, and a literal that resolves against the
+	 * wrong base is a path that does not exist. The default lives in the package script.
 	 */
 	schema?: string;
 	/** The operational workbook, or `undefined`, for exactly the same reason. */
 	excel?: string;
 	/**
 	 * The company-context import directory, or `undefined` when not configured —
-	 * the third import input, same reason as `schema`/`excel` (`data_example/`
-	 * is untracked, so the default lives in the `db:docs:import` package script).
+	 * the third import input, same reason as `schema`/`excel` (`data/import/`
+	 * carries the inputs, untracked — the default lives in the `db:docs:import` package script).
 	 * Taken verbatim: normalizing it is the scanner's job, at the point the
 	 * scanned file becomes a stamped identity.
 	 */
@@ -92,8 +93,9 @@ export interface ResolvedPaths {
 /**
  * A configured value, or `undefined`.
  *
- * `apps/server/.example_env` ships its keys as `KEY=""`, so an empty string is
- * what "not configured" looks like in this repository. Treating it as configured
+ * The root `.example_env` is the template; its unconfigured keys ship as
+ * `KEY=""`, so an empty string is what "not configured" looks like in this
+ * repository. Treating it as configured
  * would resolve `CONFIG_ROOT=""` to a root of `""` — which `ConfigLoader` rejects
  * with "a metric layer root is required" and which no later message could tie back
  * to a mistyped env file. The same discipline this repository applies everywhere a

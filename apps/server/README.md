@@ -11,15 +11,16 @@ server; a hono `POST /ask` wrap over the same contract is a future slice.
 bun install
 bun run infra:start        # postgres + chromadb (+ ollama with an NVIDIA GPU)
 
-# The boot config is REQUIRED and ships tracked (`config/kpis/conf.yaml`) on a
-# fresh clone; use the example as the copy source for NEW installs. The guard
-# reads it before creating anything, so a missing copy still fails loud.
-cp config.example/conf.example.yaml config/kpis/conf.yaml
-$EDITOR config/kpis/conf.yaml
-cp .example_env .env && $EDITOR .env   # keys: OPENCODE_API_KEY (zen),
-                                       # GOOGLE_API_KEY (google); ollama needs no key
+# The metric layer — conf.yaml included — ships TRACKED at
+# ../../data/config/kpis/ on a fresh clone; use the example under
+# config.example/ as the copy source for NEW installs. The guard reads the
+# conf before creating anything, so a missing copy still fails loud.
+# The env is ONE root file; from apps/server it is loaded through the symlink:
+cp ../../.example_env ../../.env && $EDITOR ../../.env   # keys: OPENCODE_API_KEY (zen),
+                                                         # GOOGLE_API_KEY (google); ollama needs no key
+ln -s ../../.env .env                                    # one-time dev setup (untracked)
 
-# Operational data (optional; defaults to ../../data_example/, untracked):
+# Operational data (optional; defaults to ../../data/import/, untracked):
 bun run db:ops:import       # ingests the ops schema + xlsx into DuckDB
 
 bun run start                       # interactive REPL session
@@ -33,7 +34,8 @@ bun run start -- --force-domain-gen # cascade: archive the layer, regenerate all
 `boot()` runs a **two-rung ladder**, once, at startup:
 
 1. **Rung 1 — the catalogue fallback.** The domain catalogue is tracked,
-   hand-authored YAML (`config/kpis/domains/*.yaml`, six thesis domains), so a
+   hand-authored YAML (`../../data/config/kpis/domains/*.yaml`, six thesis
+   domains), so a
    fresh clone skips this rung entirely. It runs only on a cold start (a root
    with neither domains nor KPIs) or a cascade, seeding from `conf.yaml`'s
    `domains.count` (1..9).

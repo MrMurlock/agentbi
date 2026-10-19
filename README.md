@@ -9,7 +9,7 @@ app's REPL.
 
 ## What it is
 
-- **The metric layer** (`apps/server/config/kpis/`): a tracked, hand-authored
+- **The metric layer** (`data/config/kpis/`): a tracked, hand-authored
   domain catalogue over machine-written KPI files, one per KPI, parameterized
   SQL per KPI.
 - **The agent layer** (`apps/server/src/agents/`): a `deepagents` orchestrator
@@ -26,13 +26,13 @@ app's REPL.
 bun install
 bun run infra:start                       # postgres + chromadb (+ ollama, NVIDIA GPU)
 
-# Configure the boot config (REQUIRED; ships tracked on a fresh clone — the
-# example is the copy source for NEW installs; its guard fails before mkdir):
-cp apps/server/config.example/conf.example.yaml apps/server/config/kpis/conf.yaml
-$EDITOR apps/server/config/kpis/conf.yaml
-cp apps/server/.example_env apps/server/.env && $EDITOR apps/server/.env
+# The env (REQUIRED; the metric layer — conf.yaml included — ships TRACKED
+# inside data/config/kpis/, nothing to copy; the example is the copy source
+# for NEW installs; its guard fails before mkdir):
+cp .example_env .env && $EDITOR .env   # the five cwd-relative path keys included
+ln -s ../../.env apps/server/.env      # ONE env file: Bun loads it from the apps/server cwd too
 
-bun run db:ops:import                     # operational data into DuckDB (optional)
+bun run db:ops:import                     # operational data into DuckDB (defaults to ../../data/import/)
 bun run db:docs:import                    # company-context docs into Chroma (RAG)
 
 cd apps/server
@@ -57,21 +57,27 @@ targets the dev stack.
 ### Bootstrap (once, on the deploy host)
 
 ```bash
-mkdir -p ./config ./import-data
-cp -a apps/server/config/. ./config/             # ./config BINDS to apps/server/config — the kpis/ child dir stays intact (conf.yaml + domains/ + kpis/ + generated.log=regen sentinel)
-cp apps/server/.example_env .env-deploy && $EDITOR .env-deploy
-$EDITOR ./config/kpis/conf.yaml                  # see below for the two conf keys the container needs
+mkdir -p ./data/duckdb ./data/import ./data/assets
+# The tracked metric layer ships IN the repo at data/config/kpis/ — the whole
+# ./data tree BINDS to /app/data (ONE mount; nothing is copied or baked):
+cp .example_env .env-deploy && $EDITOR .env-deploy
 ```
 
-The copied `conf.yaml` must keep its `embeddings: {provider: ollama, model:
-embeddinggemma}` section AND declare the container-facing state paths:
+The tracked `conf.yaml` already carries its `embeddings: {provider: ollama,
+model: embeddinggemma}` section AND the state paths the container needs — the
+same cwd-relative values dev uses:
 
 ```yaml
-reports: { path: /data/reports }
-plots:   { path: /data/plots }
+reports: { path: "../../data/assets/reports" }
+plots:   { path: "../../data/assets/plots" }
 ```
 
-`.env-deploy` needs: `AGENTBI_API_TOKEN` (required for server-mode boot),
+With cwd `/app/apps/server` (WORKDIR) they resolve inside the `/app/data`
+mount; no per-host conf edits.
+
+`.env-deploy` needs: the five cwd-relative path keys (they ship in the root
+`.example_env` template — cwd `/app/apps/server` makes them land inside the
+`/app/data` mount), `AGENTBI_API_TOKEN` (required for server-mode boot),
 `DATABASE_URL` pointing at the compose postgres (`postgresql://<user>:<password>@postgres:5432/<db>?schema=public`
 — the hostname is `postgres`, not localhost), the `POSTGRES_DB` /
 `POSTGRES_USER` / `POSTGRES_PASSWORD` trio that provisions the postgres
@@ -80,12 +86,32 @@ conf-bound LLM keys: `OPENCODE_API_KEY` (the zen roles) + `GOOGLE_API_KEY`
 (the google orchestrator). Do NOT point `CHROMA_*` at the dev stack —
 `CHROMA_HOST: chroma` is set by the compose file itself.
 
+### Upgrading from the three-mount layout (one-time, in place)
+
+An existing deploy host moves in place — no regeneration, no re-import:
+
+```bash
+mkdir -p ./data && mv ./config ./data/config   # the operator layer (incl. conf.yaml)
+mv ./import-data ./data/import                 # the operator inputs
+mkdir -p ./data/duckdb ./data/assets
+chmod -R u+rwX ./data                          # (a tracked fresh layer is the recovery if state is lost — the layer ships in git)
+```
+
+Then `chown -R 1000:1000 ./data` (uid 1000 = the container `bun` user —
+previously only `./config` needed it) and
+`docker compose -f docker-compose.deploy.yml up`. The tracked conf already
+declares the cwd-relative `reports:`/`plots:` paths and the `.env-deploy` path
+keys land inside the mount; boot logs the resolved `Metric layer root:` line —
+confirm it names `/app/data/config/kpis`. DuckDB/Postgres state from the old
+topology does not migrate automatically: copy `bi.db` (+ `.wal`) to
+`./data/duckdb/` while the app is STOPPED if you need it.
+
 ### First deploy
 
 ```bash
-# uid-align the bind mounts (container user is uid 1000; a mismatch causes
+# uid-align the ONE bind mount (container user is uid 1000; a mismatch causes
 # EACCES on regen staging — `user:` override is the escape hatch):
-chown -R 1000:1000 ./config ./import-data
+chown -R 1000:1000 ./data
 
 # provision the Postgres schema BEFORE first boot (migrations; `db push` retired).
 # `Session` does not self-create, so migrate deploy must run before the app boots.
@@ -126,16 +152,12 @@ the same `migrate resolve --applied` baseline first (from `apps/server` with
 docker compose -f docker-compose.deploy.yml stop app
 docker compose -f docker-compose.deploy.yml up -d postgres chroma        # heartbeat needs chroma
 
-# ops data (DuckDB) — files under ./import-data:
-docker compose -f docker-compose.deploy.yml run --rm -T \
-  -e OPS_SCHEMA_PATH=/import-data/schema.sql \
-  -e OPS_EXCEL_PATH=/import-data/ops_db_export.xlsx \
-  app bun --filter=server run db:ops:import
+# ops data (DuckDB) — files under ./data/import (the .env-deploy path keys
+# already point there; no -e overrides needed):
+docker compose -f docker-compose.deploy.yml run --rm -T app bun --filter=server run db:ops:import
 
 # company-context docs (Chroma) — needs embeddinggemma already pulled:
-docker compose -f docker-compose.deploy.yml run --rm -T \
-  -e DOCS_IMPORT_PATH=/import-data/company-context \
-  app bun --filter=server run db:docs:import
+docker compose -f docker-compose.deploy.yml run --rm -T app bun --filter=server run db:docs:import
 
 docker compose -f docker-compose.deploy.yml up -d app
 ```
@@ -187,7 +209,8 @@ bun run test                    # all four workspace packages, no CI, no linter
 bun --filter=<pkg> run test     # one package (always write `run`)
 ```
 
-Requirements: Bun 1.3.x (never npm/pnpm); `.env` from
-`apps/server/.example_env`; `bun run infra:start` before anything that opens
+Requirements: Bun 1.3.x (never npm/pnpm); `.env` from the root `.example_env`
+(`apps/server/.env` is a symlink to it); `bun run infra:start` before anything
+that opens
 the data layer. See [AGENTS.md](AGENTS.md) for the agent-facing deep guide and
 the known-broken tooling (`format`/`lint` are no-ops or broken).
