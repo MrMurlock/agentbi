@@ -1,14 +1,21 @@
 # syntax=docker/dockerfile:1
 # Multi-stage build. Base family is pinned for a reason: chromadb@3.5 native
 # bindings (onnxruntime-node / sharp prebuilds) are glibc-only — no alpine.
-# Pin: oven/bun:1.3.10-debian (matches the repo's `packageManager: bun@1.3.10`
-# field; the debian family is the explicit tag spelling of the default).
+#
+# Pin: oven/bun:1.4.3-debian on BOTH stages. This is a deliberate bump off the
+# repo's `packageManager: bun@1.3.10`: bun 1.3.10's worker_threads postbuild
+# handshake in @sveltejs/kit silently no-ops inside the container (vite exits 0
+# after "Analysing routes", the SPA is never written, and the css-chunk name
+# comes out wrong). Bun 1.4.3 fixes both — see docs/stories/docker-sameorigin-deployment.md.
+# A base BELOW 1.4.x re-encounters that silent no-build; the reference-resolves
+# tripwire gate below is the standing defense. `oven/bun:latest` is debian but
+# MOVES, so it is NOT the pin; `-debian` is the explicit glibc tag spelling.
 
-FROM oven/bun:1.3.10-debian AS build
+FROM oven/bun:1.4.3-debian AS build
 WORKDIR /app
 # The .dockerignore prunes secrets/state; everything the build needs
 # (source, package.json files, bun.lock, prisma config + schemas, vite config,
-# packages/*/src -- which documents the Context hygiene contract) is copied as one stage.
+# packages/*/src) is copied as one stage.
 COPY . /app
 
 # Repo-root install (workspaces, --frozen-lockfile).
@@ -16,28 +23,26 @@ RUN bun install --frozen-lockfile
 # Generate the Prisma client into the source tree (src/infra/db/generated,
 # gitignored): offline WASM, devDependency, no DATABASE_URL needed.
 RUN bun run db:generate
-# The SPA is NOT built here: it is built on the HOST by docker/build-frontend.sh
-# (`bun run build:frontend:prod`) and carried in as a prebuilt artifact by the
-# runtime COPY below. In-image kit builds are abandoned on purpose — kit's
-# worker_threads postbuild handoff drops its result/exit events under container
-# bun (still broken in latest kit 3.1.0; a no-patch control image reproduces the
-# silent no-build), and even with that patched the container emits the wrong
-# css-chunk name. The host is the single source of truth for the SPA.
-# Leftover builder-stage cache (turbo's own local cache from db:generate): skimmed.
+# SPA built IN-IMAGE (turbo build → apps/frontend/build). No kit-fork patch:
+# the 1.4.x base builds kit's postbuild correctly. `node` resolves in this
+# image via bun's node→bun fallback symlink, so the tripwire below can run it.
+RUN bun run build
+# Reference-resolves TRIPWIRE GATE: fails the docker build loudly if any
+# /_app/immutable/** asset referenced by index.html is missing (the exact
+# silent failure a <1.4.x base would produce). Validates the artifact this
+# image will actually serve.
+RUN node docker/check-immutable-assets.mjs apps/frontend/build
+# Leftover builder-stage cache (turbo's own local cache): skimmed.
 RUN rm -rf /app/.turbo /app/apps/*/.turbo /app/packages/*/.turbo
 
-FROM oven/bun:1.3.10-debian AS runtime
+FROM oven/bun:1.4.3-debian AS runtime
 WORKDIR /app
 # The prisma CLI is a devDependency (bun.lock spans it), so the final image
 # carries the FULL node_modules tree — in-container `migrate deploy` (db:migrate:prod) requires it.
+# The SPA (apps/frontend/build) and the generated Prisma client flow through
+# this copy from the build stage; build/ is world-readable, so the non-root
+# runtime reads it without a --chown.
 COPY --from=build /app /app
-
-# Prebuilt SPA (host-built by docker/build-frontend.sh): copied from the build
-# context, NOT built here. `.dockerignore` deliberately carries apps/frontend/build.
-# --chown=bun:bun so the non-root runtime can read it (same uid-1000 invariant as
-# /data). A missing host build makes this COPY fail LOUDLY, so an unstyled or
-# absent SPA can never ship silently.
-COPY --chown=bun:bun apps/frontend/build /app/apps/frontend/build
 
 # ── BINDING (verified): mkdir / needs root. RUN executes as the active USER,
 # so this ownership must happen BEFORE `USER bun` so named-volume first-init

@@ -47,7 +47,7 @@ regenerate the whole layer). Both are `bun run start --` flags.
 ## Docker deployment (same-origin server + SPA)
 
 Alternate production path: one image runs `bun run start` (WORKDIR
-`apps/server`) with `apps/frontend/build` copied in, so the SPA is served
+`apps/server`) with the SPA built in-image (bun 1.4.x base), served
 same-origin under `/`. The dev `docker-compose.yml` stays for local infra; the
 deploy stack is `docker-compose.deploy.yml` (app + pinned postgres 18.3 /
 chroma 1.0.0 / ollama 0.40.3). **Every compose command in this section carries
@@ -86,10 +86,6 @@ conf-bound LLM keys: `OPENCODE_API_KEY` (the zen roles) + `GOOGLE_API_KEY`
 # uid-align the bind mounts (container user is uid 1000; a mismatch causes
 # EACCES on regen staging — `user:` override is the escape hatch):
 chown -R 1000:1000 ./config ./import-data
-
-# the SPA is host-built and COPY'd into the image (never built in-image);
-# a missing build FAILS the docker build loudly — run this first:
-bun run build:frontend:prod
 
 # provision the Postgres schema BEFORE first boot (migrations; `db push` retired).
 # `Session` does not self-create, so migrate deploy must run before the app boots.

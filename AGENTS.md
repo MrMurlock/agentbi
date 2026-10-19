@@ -143,7 +143,7 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
   `reports/`, `plots/`, `apps/server/config/`), and `docker-compose.deploy.yml`
   (= THE deploy stack; the dev `docker-compose.yml` stays infra-only and must
   remain untouched). See `docs/stories/docker-sameorigin-deployment.md`.
-- Pins: `oven/bun:1.3.10-debian` (glibc only — chromadb@3.5 native bindings have
+- Pins: `oven/bun:1.4.3-debian` on BOTH Docker stages (glibc only — chromadb@3.5 native bindings have
   no musl variants), `postgres:18.3`, `chromadb/chroma:1.0.0` (matches the JS
   client `^3.5`), `ollama/ollama:0.40.3`. Never alpine.
 - `/data` named-volume ownership: the image bakes `RUN mkdir -p /data && chown
@@ -157,16 +157,18 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
   /dev/null` — BOTH `-T` and `/dev/null` are load-bearing (`-T` alone does NOT
   close stdin). Regeneration needs the FULL conf-role key set
   (`OPENCODE_API_KEY` + `GOOGLE_API_KEY` with the tracked conf).
-- The SPA is HOST-built and COPY'd in, never built in-image: `bun run
-  build:frontend:prod` (docker/build-frontend.sh) clean-builds `apps/frontend`
-  and gates on the reference-resolves tripwire (docker/check-immutable-assets.mjs),
-  then the runtime stage `COPY --chown=bun:bun`'s `apps/frontend/build` — a
-  missing host build FAILS the docker build loudly (no silent unstyled/absent
-  SPA). In-image kit builds are abandoned on purpose: kit's worker_threads
-  postbuild handshake drops its result/exit under container bun (still broken in
-  latest kit 3.1.0), and even patched the container emits the wrong css-chunk
-  name. `docker/patch-kit-fork.js` is DELETED (dead once nothing builds the SPA
-  in-image). Build output stays gitignored — never committed.
+- The SPA is built IN-IMAGE on a pinned `oven/bun:1.4.3-debian` base (both
+  stages): the builder runs `bun run build`, then a reference-resolves TRIPWIRE
+  GATE (`RUN node docker/check-immutable-assets.mjs apps/frontend/build`) fails
+  the docker build loudly if any `/_app/immutable/**` asset index.html references
+  is missing. This pin is deliberate: bun 1.3.10's worker_threads postbuild
+  handshake in @sveltejs/kit silently no-ops inside the container (vite exits 0
+  after "Analysing routes", SPA never written, wrong css-chunk name) — a base
+  BELOW 1.4.x re-encounters it, and the gate is the standing defense. There is no
+  host-build step (`docker/build-frontend.sh` and `build:frontend:prod` are
+  deleted); `apps/frontend/build` is `.dockerignore`d so a stale host copy can't
+  shadow the in-image build. `docker/patch-kit-fork.js` is DELETED (dead: the
+  1.4.x base builds kit correctly, no patch needed).
 
 ## Conventions
 

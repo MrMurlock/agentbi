@@ -2,10 +2,13 @@
 
 - Status: Done — SUPERSEDED (in part): the "patch exists / verify in BOTH build
   contexts" constraints were overtaken by
-  docs/stories/docker-sameorigin-deployment.md's settled host-build+COPY design
-  — the in-image build was abandoned and `docker/patch-kit-fork.js` deleted, so
-  both contexts no longer exist; see that card's settled-design section. The
-  Scenarios/Constraints below stand as the record of what was believed then.
+  docs/stories/docker-sameorigin-deployment.md's REOPENED in-image build on a
+  pinned `oven/bun:1.4.3-debian` base — the SPA is built in-image again (bun
+  1.4.x fixes the worker no-build + css-chunk naming), the tripwire
+  `docker/check-immutable-assets.mjs` now runs as an in-image BUILD GATE, and
+  `docker/patch-kit-fork.js` + the host-build step are both deleted. See that
+  card's slice-4 adoption section. The Scenarios/Constraints below stand as the
+  record of what was believed then.
 
 ## Outcome
 
@@ -76,8 +79,8 @@ general asset-pipeline hardening beyond the missing-css inconsistency.
 
 - **Root cause confirmed with zero source changes**: `git diff` over `apps/frontend/src` + `vite.config.ts` is empty; the root cause is the `@sveltejs/kit` **3.0.1 → 3.1.0** bump (kit ≤3.0.1 referenced `_layout.<hash>.css`, a filename the bundler never emits). That bump landed WITHIN an intentional FULL devDependency refresh of `apps/frontend` (a `bun update` of the workspace, user-approved): bits-ui, @lucide/svelte, svelte, vite, svelte-check, tailwindcss, @tailwindcss/vite, @sveltejs/vite-plugin-svelte, @types/bun, cn, @internationalized/date, @tailwindcss/typography, @sveltejs/adapter-static, @types/node — 14 deps in `apps/frontend/package.json` + `bun.lock`.
 - **Tripwire is genuine**: `docker/check-immutable-assets.mjs` FAILS (exit 1, names the dangling `_layout.ZFZDvDs4.css`) on a synthetic old-style build and PASSES (17/17) on the clean 3.1.0 host build — not a tautology.
-- **Both-context requirement satisfied** via the deployment card's host-build+COPY design: the image carries the host build verbatim, and the tripwire run inside the image passes **17/17** — host and image agree, no in-image kit build, no patch.
-- The card's anticipated hazard (patch in-process-vs-worker divergence) was real and is RESOLVED by removing the in-image build path entirely (see docker-sameorigin-deployment.md's settled design), not absorbed silently.
+- **Both-context requirement satisfied** via the deployment card's then-current host-build+COPY design (HISTORICAL — since reversed to an in-image build on bun 1.4.x, where the tripwire runs as a build gate): the image carried the host build verbatim, and the tripwire run inside the image passed **17/17** — host and image agreed, no in-image kit build, no patch.
+- The card's anticipated hazard (patch in-process-vs-worker divergence) was real; the resolution moved through a host-build+COPY design and has SINCE REVERSED to an in-image build on bun 1.4.x (see docker-sameorigin-deployment.md's reopened slice 4), not absorbed silently.
 
 ## Root cause (established during implementation)
 
