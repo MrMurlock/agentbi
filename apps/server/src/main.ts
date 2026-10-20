@@ -86,11 +86,13 @@ if (databaseUrl === undefined) {
 const paths = resolvePaths();
 // The ONE `new ConfigLoader` site (G3's occurrence count, moved here from `realDeps`):
 // the conf has to be readable BEFORE the data layer opens, because it may name the
-// transport the layer opens with. Consequence, deliberate: a malformed conf.yaml
+// transport the layer opens with. CONFIG_ROOT names the CONFIG FOLDER, so the
+// loader gets the conf location separately (`confRoot`) from the DERIVED layer
+// root. Consequence, deliberate: a malformed conf.yaml
 // fails HERE, unwrapped, naming the file; the null-conf path still reaches boot's
 // missing-conf guard verbatim (the builder is null-conf-safe and the layer opens
 // unconfigured); boot re-reads the SAME loader below, fresh read, unchanged.
-const configLoader = new ConfigLoader(paths.root);
+const configLoader = new ConfigLoader(paths.root, paths.confRoot);
 const dataLayer = await openDataLayer(
 	{ structured: { databasePath: paths.dataFile } },
 	buildEmbeddingFunction(configLoader.getConf()),
@@ -134,11 +136,16 @@ const runtime = await createAgentRuntime({
 	// here — the same kind of conf-read composition as `buildEmbeddingFunction`
 	// above.
 	plotsDir,
-	// The tracked skills tree, ONE root path — the runtime owns the backend,
-	// the permissions and the group conventions (`/analysis/` domains,
-	// `/reporting/` redactor); main never names deepagents-relative paths (the
-	// S3 boundary, held).
+	// The skills root, ONE path — now env-overridable (`SKILLS_PATH`, the
+	// config-folder card's mount seam) over the tracked in-repo fallback the
+	// resolver derives; the runtime owns the backend, the permissions and the
+	// group conventions (`/analysis/` domains, `/reporting/` redactor); main
+	// never names deepagents-relative paths (the S3 boundary, held).
 	skills: paths.skills,
+	// The prompts root (`PROMPTS_PATH` ?? the tracked fallback): threaded to
+	// the three prompt bindings' optional trailing argument inside the runtime
+	// — per-call reads, no module state.
+	prompts: paths.prompts,
 });
 
 if (entry.mode === "cli") {

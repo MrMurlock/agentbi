@@ -10,8 +10,9 @@
  * start the server — DuckDB is single-writer) and an edited file leaves no
  * stale chunks behind.
  *
- * The EF is ONE `buildEmbeddingFunction(readConf(paths.root))` of the SAME
- * conf root the serving process reads, threaded through the same
+ * The EF is ONE `buildEmbeddingFunction(readConf(paths.confRoot))` of the SAME
+ * conf location the serving process reads (CONFIG_ROOT names the config folder),
+ * threaded through the same
  * `openDataLayer(config, ef)` seam — ingest-time and query-time embeddings come
  * from one function, and every chunk carries `embedding_model`, the conf's
  * model or the pinned mechanism name `chroma-default`. **No
@@ -47,7 +48,7 @@ async function main(): Promise<void> {
 	// database — INSIDE `main()` so a malformed conf.yaml escapes through the
 	// same catch as every other named failure, not as a module-eval error.
 	const paths = resolvePaths();
-	const conf = readConf(paths.root);
+	const conf = readConf(paths.confRoot);
 	const ef = buildEmbeddingFunction(conf);
 	// Constructs only; engines initialize at the first facade call — or at the
 	// explicit pre-loop `initialize()` the loop is pinned behind.

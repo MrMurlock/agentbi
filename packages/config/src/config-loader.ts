@@ -3,9 +3,13 @@
  *
  * Owns the layout of the multi-file metric layer:
  *
- *   <configPath>/conf.yaml            the root's global seed
  *   <configPath>/domains/<domain-id>.yaml
  *   <configPath>/kpis/<kpi-id>.yaml
+ *   <confRoot>/conf.yaml            the seed — read at `confRoot`, which DEFAULTS
+ *                                   to `configPath` (the layout beside its layer,
+ *                                   the pre-slice-1 shape); when the caller seats
+ *                                   conf elsewhere, `configPath` stays the layer
+ *                                   and `confRoot` is only ever used for this file.
  *
  * `get()` reads that layout, validating every file and cross-checking the two
  * directories against each other. `write()` commits KPIs into it, last-wins by
@@ -234,12 +238,15 @@ function readKpis(root: string): FileEntry<KPIDefinition>[] {
  * the cold-start signal and generates a catalogue. A root with domains and no
  * KPIs loads as an empty KPI list, which is a layer mid-generation.
  */
-function readConfig(root: string): Config {
+function readConfig(root: string, confRoot: string = root): Config {
 	if (!existsSync(root)) {
 		throw new Error(`Configuration root '${root}' does not exist`);
 	}
 
-	const conf = readConf(root);
+	// The seed is read at `confRoot` — defaulted, so a one-arg read keeps the
+	// pre-slice-1 conf-beside-the-layer geometry, and a caller seating conf
+	// elsewhere reads THAT position while the layer layout stays on `root`.
+	const conf = readConf(confRoot);
 	const domains = readDomains(root);
 	const entries = readKpis(root);
 
@@ -288,13 +295,25 @@ function readConfig(root: string): Config {
  */
 export class ConfigLoader {
 	private readonly configPath: string;
+	private readonly confRootPath: string;
 	private memo: Config | null = null;
 
-	constructor(configPath: string) {
+	/**
+	 * `confRoot` defaults to `configPath` — the appended-only contract shape
+	 * (`config-folder-root-and-agent-assets` slice 1): defaulted callers see the
+	 * exact pre-slice behavior (conf beside domains/ and kpis/), and a caller
+	 * seating conf in the config folder passes it explicitly. The LAYER layout —
+	 * domains/, kpis/, staging, the backup — lives on `configPath` either way.
+	 */
+	constructor(configPath: string, confRoot: string = configPath) {
 		if (configPath.length === 0) {
 			throw new Error("A metric layer root is required");
 		}
+		if (confRoot.length === 0) {
+			throw new Error("A conf root is required");
+		}
 		this.configPath = configPath;
+		this.confRootPath = confRoot;
 	}
 
 	/**
@@ -316,7 +335,7 @@ export class ConfigLoader {
 	 * reports — and throws on a malformed one, naming it.
 	 */
 	getConf(): ConfDefinition | null {
-		return readConf(this.configPath);
+		return readConf(this.confRootPath);
 	}
 
 	/**
@@ -331,7 +350,7 @@ export class ConfigLoader {
 		}
 
 		try {
-			this.memo = readConfig(this.configPath);
+			this.memo = readConfig(this.configPath, this.confRootPath);
 		} catch (error) {
 			throw new Error(`Failed to load KPI configuration: ${errorMessage(error)}`);
 		}
@@ -402,7 +421,15 @@ export class ConfigLoader {
 
 			let staged: Config;
 			try {
-				staged = readConfig(stagingRoot);
+				// The staged read's conf source: when confRoot is the defaulted
+				// `configPath`, the staged replica CARRIES the conf (copied below),
+				// which is the pre-slice-1 back-compat path; when confRoot differs,
+				// the read goes to the LIVE confRoot — the staged read always
+				// validates the conf where the caller seated it.
+				staged =
+					this.confRootPath === root
+						? readConfig(stagingRoot, stagingRoot)
+						: readConfig(stagingRoot, this.confRootPath);
 			} catch (error) {
 				// The staged layout is gone by the time anyone reads this, so the files
 				// it names are reported as the real paths the operator still has.
@@ -511,7 +538,7 @@ export class ConfigLoader {
 			// an I/O verb, the file is already on disk, and the file is the only source
 			// that answers both cases: a cold start (memo `null`) and a catalogue with no
 			// KPIs (where `get()` would succeed and `layer.conf` would agree anyway).
-			this.memo = { conf: readConf(root), domains: committed, kpis: this.memo?.kpis ?? [] };
+			this.memo = { conf: readConf(this.confRootPath), domains: committed, kpis: this.memo?.kpis ?? [] };
 			return { written: committed.map((domain) => domain.id), failed: [] };
 		} finally {
 			// Takes the retired catalogue with it, so the replacement needs no cleanup
@@ -579,13 +606,18 @@ export class ConfigLoader {
 		// for a root whose seed is sitting on disk. The two other edits — the explicit
 		// reader and `withoutIds` — are only correct *because* this copy happens.
 		//
+		// Copied from the LIVE `confRoot`: when confRoot is the defaulted
+		// `configPath` this is the pre-slice-1 copy verbatim; when it differs, the
+		// copy only completes the staged replica (the :405 read goes to the live
+		// confRoot regardless).
+		//
 		// **Conditional**, because the file is optional. Copied unconditionally, `cp`
 		// throws ENOENT on every root that has never had one — which is the normal
 		// cold start, and the first write of every first run — so the unconditional
 		// version would make `write()` unusable on precisely the roots it exists to
 		// populate. A root without the file stages without it, and reads back as
 		// `conf: null`, which is the truth about it.
-		const confFile = join(root, CONF_FILE);
+		const confFile = join(this.confRootPath, CONF_FILE);
 		if (existsSync(confFile)) {
 			await cp(confFile, join(stagingRoot, CONF_FILE));
 		}

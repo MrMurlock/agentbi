@@ -89,8 +89,19 @@ describe("skills wiring — the disclosure pins (tracked tree, read-only use)", 
 		// Group-parent source convention: the paths sit under one `/analysis/` group,
 		// rendered as the group's own labeled skills source.
 		expect(subSystem).toContain("**Analysis Skills**: `/analysis/`");
-		// The orchestrator delegates — it carries NO skills and shows no block.
-		expect(systemOf(h.orchestrator.calls[0])).not.toContain("## Skills System");
+		// Slice 3's flip: the orchestrator now carries its OWN group and its block
+		// APPEARS — sources convention (`/orchestrating/`), and the doers'
+		// procedures stay out of the delegator's prompt.
+		const orchSystem = systemOf(h.orchestrator.calls[0]);
+		expect(orchSystem).toContain("## Skills System");
+		expect(orchSystem).toContain("**Orchestrating Skills**: `/orchestrating/`");
+		expect(orchSystem).toContain("/orchestrating/delegacion/SKILL.md");
+		// And nothing inherited: the orchestrator's block lists the orchestrating
+		// group only — no `/analysis/`, no `/reporting/` (the deepagents 1.15.1
+		// top-level skills do not leak into the subagent specs; those carry their
+		// own sources, asserted below).
+		expect(orchSystem).not.toContain("/analysis/");
+		expect(orchSystem).not.toContain("/reporting/");
 		// The wiring does not disturb the loop: one delegation decision, one
 		// aggregate, exactly one subagent run.
 		expect(h.orchestrator.calls).toHaveLength(2);
@@ -237,9 +248,12 @@ describe("skills wiring — the deny pins (throwaway temp root, middleware-built
 		return root;
 	}
 
-	/** The dirty state of the tracked skills tree — slice-refactor states included — whatever git reports for it right now. */
+	/** The dirty state of the tracked skills tree — slice-refactor states included — whatever git reports for it right now. Config-folder slice 2: the MOUNTED tree (`data/config/skills`) joined the tracked set. */
 	function trackedSkillsDirty(): string {
-		return execSync("git status --porcelain -- src/agents/skills", { cwd: APP_DIR, encoding: "utf8" }).trim();
+		return execSync(
+			"git status --porcelain -- data/config/skills src/agents/skills",
+			{ cwd: APP_DIR, encoding: "utf8" },
+		).trim();
 	}
 
 	test("write_file, edit_file and delete are denied through the runtime's real tools, with the exact strings", async () => {

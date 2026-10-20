@@ -106,6 +106,7 @@ export async function buildDomainSubagentSpecs(
 	/** One group of deepagents-relative skill sources; the S5 pass-through positional. */
 	skills?: readonly string[],
 	/**
+	/**
 	 * Middleware appended to EVERY domain spec (`SubAgent.middleware` — deepagents
 	 * delivers spec-level middleware after the default one per subagent). The
 	 * context-error shield rides this seam: top-level `createDeepAgent` middleware
@@ -113,6 +114,12 @@ export async function buildDomainSubagentSpecs(
 	 * reaches `search_company_context`. Omitted keeps every spec's bag byte-identical.
 	 */
 	middleware?: SubAgent["middleware"],
+	/**
+	 * The prompts root (slice 2 of the config-folder card): passed through to
+	 * every spec's `subagentPrompt` binding call's optional trailing argument.
+	 * Omitted → the static tracked templates serve, byte-identical.
+	 */
+	promptsDir?: string,
 ): Promise<SubAgent[]> {
 	const cfg = await configLoader.get();
 	const kpisByDomain = new Map<string, KPIDefinition[]>();
@@ -160,7 +167,7 @@ export async function buildDomainSubagentSpecs(
 		return {
 			name: `domain-${domain.id}`,
 			description: `${domain.name}: ${domain.description}`,
-			systemPrompt: subagentPrompt(domain, kpis),
+			systemPrompt: subagentPrompt(domain, kpis, promptsDir),
 			tools: records.map(asLangChainTool) as SubAgent["tools"],
 			model,
 			// The shield rides the spec seam (deepagents appends spec middleware

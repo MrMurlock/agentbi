@@ -37,8 +37,13 @@
  * deepagents), `virtualMode` confines both backends to their own tree, and
  * the `"/analysis/"` group is handed to every domain subagent
  * (`SubAgent.skills` — custom subagents do NOT inherit, so the spec must carry
- * it) while the orchestrator gets none — it delegates; the skills are the
- * doers' procedures. `undefined` wiring keeps TODAY's exact option bag: the
+ * it), the `/reporting/` group rides the redactor's spec — and, since the
+ * config-folder card's slice 3, the ORCHESTRATOR carries its OWN `/orchestrating/`
+ * group on the top-level `skills` option (`ORCHESTRATOR_SKILL_SOURCES`, only when
+ * the seam is wired, SOURCES-relative to the composite root — never the absolute
+ * `deps.skills` path). The doers' procedures stay OUT of the delegator's prompt:
+ * top-level skills do not inherit into the custom subagent specs. `undefined`
+ * wiring keeps the exact option bag: the
  * default `StateBackend` graph, byte for byte. A missing skills root is not
  * silent — the loader below never warns for an absent dir (its `ls` swallows
  * errors into an empty listing) — so the wiring checks existence once and
@@ -115,12 +120,19 @@ export interface AgentRuntimeDeps {
 	/** S2's registration-only seam, handed straight through to the tool surface. */
 	allowNativeSql?: boolean;
 	/**
-	 * The skills content ROOT, one path (resolved by `resolvePaths` as the
-	 * tracked `src/agents/skills` tree) — or `undefined` for today's graph.
-	 * The deepagents-relative group convention (`/analysis/` for the domain
+	 * The skills content ROOT, one path (resolved by `resolvePaths`; since the
+	 * config-folder card slice 2, ENV-OVERRIDABLE via `SKILLS_PATH`, defaulting to
+	 * the tracked `src/agents/skills` fallback). The deepagents-relative group
+	 * convention (`/analysis/` for the domain
 	 * subagents) is the runtime's own knowledge below, never main's payload.
 	 */
 	skills?: string;
+	/**
+	 * The prompts ROOT, one path — slice 2's new seam (`PROMPTS_PATH` ?? the
+	 * tracked `src/agents/prompts` fallback): threaded to the three prompt
+	 * bindings' optional trailing argument, per call, never module state.
+	 */
+	prompts?: string;
 	/**
 	 * The checkpointer the thread ids persist through — REQUIRED, caller-owned
 	 * composition. `PostgresSaver` (durable, both entries) in `main.ts`,
@@ -162,8 +174,17 @@ export interface AgentRuntime {
 /**
  * The deepagents-relative skill group the domain doers carry — after the skills
  * root, this is runtime knowledge. The redactor's `/reporting/` group is its own
- * module's constant (`redactor.ts`).
+ * module's constant (`redactor.ts`), and — since slice 3 of the config-folder
+ * card — the ORCHESTRATOR has its own one parallel to both:
+ * `ORCHESTRATOR_SKILL_SOURCES` (below).
+ *
+ * deepagents 1.15.1 mounts a top-level `skills` for the TOP agent only; the
+ * custom `SubAgent` specs (built per domain, and the redactor) do not inherit
+ * it, which is why their sources ride their own spec fields and why "the
+ * orchestrator's group" can exist without painting the doers' procedures into
+ * the delegator's prompt — the property `skills-wiring.test.ts` pins.
  */
+export const ORCHESTRATOR_SKILL_SOURCES = ["/orchestrating/"] as const;
 const DOMAIN_SKILL_SOURCES = ["/analysis/"] as const;
 
 /**
@@ -238,6 +259,8 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 		// its middleware reaches (top-level middleware never reaches non-forked
 		// subagents). The redactor carries no context tool, so no shield for it.
 		[contextErrorShield()],
+		// slice 2's prompts seam, threaded to each spec's system binding.
+		deps.prompts,
 	);
 	// The redactor is born OUTSIDE the domain registry — not a domain, not a
 	// `DOMAIN_TOOL_NAMES` member — and joins the delegation list beside it: its
@@ -250,16 +273,25 @@ export async function createAgentRuntime(deps: AgentRuntimeDeps): Promise<AgentR
 			// The plots dir rides beside reportsDir: the redactor's one tool
 			// validates `plots` ids against it (it never writes there).
 			plotsDir: deps.plotsDir,
+			// slice 2's prompts seam, like the other two bindings.
+			promptsDir: deps.prompts,
 		}),
 	);
 	const agent: DeepAgent = createDeepAgent({
 		model: deps.models.orchestrator,
 		subagents,
-		systemPrompt: orchestratorPrompt(cfg.domains),
+		systemPrompt: orchestratorPrompt(cfg.domains, deps.prompts),
 		checkpointer: deps.checkpointer,
-		// No `skills` here: the orchestrator delegates, and a parent mount would
-		// paint the doers' procedures into the delegator's prompt.
 		...skillsOptions,
+		// Slice 3: the orchestrator's OWN group, only when the seam is wired. The
+		// value is the SOURCES convention (`/orchestrating/`, relative to the
+		// composite backend's root) — NOT `deps.skills`: that is the absolute FS
+		// root, and an absolute source lands outside the virtualMode composite,
+		// silently yielding an empty skills block. The constant rides the same
+		// shape the domain specs' `/analysis/` and the redactor's `/reporting/`
+		// use; the specs' own sources still dominate for doers (no inheritance),
+		// so the orchestrator's procedures enter no delegate's prompt.
+		...(deps.skills ? { skills: [...ORCHESTRATOR_SKILL_SOURCES] } : {}),
 	});
 
 	// The runtime's ask/stream face: ONE graph run either way. `streamRun`

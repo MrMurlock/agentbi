@@ -33,7 +33,7 @@ import { reportWriterPrompt } from "./prompts-binding";
 /** The deepagents-relative skill group the report procedures live under — runtime-owned, like `/analysis/`. */
 export const REDATOR_SKILL_SOURCES = ["/reporting/"] as const;
 
-/** What `buildRedactorSpec` needs: the conf role's model, and the two directories its tool touches. */
+/** What `buildRedactorSpec` needs: the conf role's model, and the directories its tool + binding touch. */
 export interface RedactorSpecDeps {
 	/** The conf's `llm.reportWriter` model, built by the caller. */
 	model: SubAgent["model"];
@@ -41,6 +41,8 @@ export interface RedactorSpecDeps {
 	reportsDir: string;
 	/** The resolved plots directory the tool validates `plots` ids against (beside reportsDir, same authority). */
 	plotsDir: string;
+	/** The prompts root (slice 2): the report binding reads the mounted template when set, the static one otherwise. */
+	promptsDir?: string;
 }
 
 /**
@@ -53,7 +55,7 @@ export interface RedactorSpecDeps {
  * an absent or default-ish model to its own default, so the identity pin
  * (`spec.model toBe the injected instance`) is the anti-coalescing guard.
  */
-export function buildRedactorSpec({ model, reportsDir, plotsDir }: RedactorSpecDeps): SubAgent {
+export function buildRedactorSpec({ model, reportsDir, plotsDir, promptsDir }: RedactorSpecDeps): SubAgent {
 	const writeReport: KpiTool<ReportWriteResult> = makeReportTools(reportsDir, { plotsDir }).writeReport;
 	return {
 		name: "redactor",
@@ -61,7 +63,7 @@ export function buildRedactorSpec({ model, reportsDir, plotsDir }: RedactorSpecD
 			"Redactor de reportes: recibe análisis y evaluaciones ya producidos y escribe el reporte en Markdown " +
 			"(clases ejecutivo / anomalias / bajo-demanda) como archivo .md, devolviendo la referencia web del reporte " +
 			"(/reports/<nombre>) para el enlace en la respuesta.",
-		systemPrompt: reportWriterPrompt(),
+		systemPrompt: reportWriterPrompt(promptsDir),
 		tools: [asLangChainTool(writeReport)] as SubAgent["tools"],
 		skills: [...REDATOR_SKILL_SOURCES],
 		model,

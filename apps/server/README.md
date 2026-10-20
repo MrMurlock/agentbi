@@ -17,7 +17,10 @@ bun run infra:start        # postgres + chromadb (+ ollama with an NVIDIA GPU)
 # conf before creating anything, so a missing copy still fails loud.
 # The env is ONE root file; from apps/server it is loaded through the symlink:
 cp ../../.example_env ../../.env && $EDITOR ../../.env   # keys: OPENCODE_API_KEY (zen),
-                                                         # GOOGLE_API_KEY (google); ollama needs no key
+                                                         # GOOGLE_API_KEY (google); ollama needs no key;
+                                                         # CONFIG_ROOT names the CONFIG FOLDER
+                                                         # (layer = <CONFIG_ROOT>/kpis), PROMPTS_PATH/
+                                                         # SKILLS_PATH mount data/config/{prompts,skills}
 ln -s ../../.env .env                                    # one-time dev setup (untracked)
 
 # Operational data (optional; defaults to ../../data/import/, untracked):
@@ -67,8 +70,10 @@ src/
     chat-model.ts      # conf llm roles → provider map (zen/google/ollama)
     tools/             # the six read-only reference-native KPI tools +
                        # search_company_context + write_report
-    skills/            # tracked skill groups: analysis (domains), reporting (redactor)
-    prompts/           # tracked .md templates + the binding (prompts-binding.ts)
+    skills/            # tracked skill groups: analysis (domains), reporting (redactor),
+                       # orchestrating (the orchestrator); SKILLS_PATH mounts data/config/skills
+    prompts/           # tracked .md templates + the binding (prompts-binding.ts);
+                       # PROMPTS_PATH mounts data/config/prompts (per-call read, fallback kept)
     repl.ts            # the interactive loop / --ask (injected IO)
     stdio.ts           # the real IO binding (readline over stdin)
 ```

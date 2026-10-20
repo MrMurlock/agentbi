@@ -15,8 +15,10 @@ app's REPL.
 - **The agent layer** (`apps/server/src/agents/`): a `deepagents` orchestrator
   plus one subagent per catalogue domain, each carrying the six read-only
   reference-native KPI tools plus `search_company_context`; a redactor subagent
-  writes reports (`write_report`). Skills: tracked `skills/{analysis,reporting}`
-  groups. Prompts are tracked `.md` templates.
+  writes reports (`write_report`). Skills: tracked `skills/{analysis,reporting,orchestrating}`
+  groups (analysis → domain subagents, reporting → the redactor, orchestrating → the orchestrator),
+  mirrored by the `SKILLS_PATH` mount. Prompts are tracked `.md` templates (`PROMPTS_PATH` mount,
+  fallback preserved).
 - **The entry point**: the server's REPL (`bun run start`), or a one-shot
   `bun run start -- --ask "<question>"`. No HTTP server yet.
 
@@ -26,10 +28,11 @@ app's REPL.
 bun install
 bun run infra:start                       # postgres + chromadb (+ ollama, NVIDIA GPU)
 
-# The env (REQUIRED; the metric layer — conf.yaml included — ships TRACKED
-# inside data/config/kpis/, nothing to copy; the example is the copy source
-# for NEW installs; its guard fails before mkdir):
-cp .example_env .env && $EDITOR .env   # the five cwd-relative path keys included
+# The env (REQUIRED; the metric layer — the catalogue + KPIs + log — ships
+# TRACKED inside data/config/kpis/, and conf.yaml sits one level up in the
+# CONFIG FOLDER (data/config/conf.yaml — CONFIG_ROOT names the folder); the
+# example is the copy source for NEW installs; its guard fails before mkdir):
+cp .example_env .env && $EDITOR .env   # the seven cwd-relative path keys included
 ln -s ../../.env apps/server/.env      # ONE env file: Bun loads it from the apps/server cwd too
 
 bun run db:ops:import                     # operational data into DuckDB (defaults to ../../data/import/)
@@ -75,7 +78,7 @@ plots:   { path: "../../data/assets/plots" }
 With cwd `/app/apps/server` (WORKDIR) they resolve inside the `/app/data`
 mount; no per-host conf edits.
 
-`.env-deploy` needs: the five cwd-relative path keys (they ship in the root
+`.env-deploy` needs: the seven cwd-relative path keys (they ship in the root
 `.example_env` template — cwd `/app/apps/server` makes them land inside the
 `/app/data` mount), `AGENTBI_API_TOKEN` (required for server-mode boot),
 `DATABASE_URL` pointing at the compose postgres (`postgresql://<user>:<password>@postgres:5432/<db>?schema=public`

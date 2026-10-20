@@ -1,7 +1,7 @@
 /**
  * Where everything this app reads and writes lives.
  *
- * One function, nine answers. Before this module the app had *three* answers to
+ * One function, eleven answers. Before this module the app had *three* answers to
  * "where is it": `config-path.ts` for the metric-layer root, a relative
  * untracked-sample-tree literal inside the composition for the import inputs,
  * and `data-integration`'s own `DUCKDB_PATH`-or-`./data/bi.db` schema default for
@@ -22,8 +22,20 @@
 import { join } from "node:path";
 
 export interface ResolvedPaths {
-	/** The metric-layer root, handed straight to `ConfigLoader`. */
+	/**
+	 * The metric-layer root, handed to `ConfigLoader` as the LAYOUT root. DERIVED
+	 * now: `<confRoot>/kpis` — CONFIG_ROOT names the CONFIG FOLDER (the conf's
+	 * location), and the layer is the `kpis/` subfolder the loader expects
+	 * (domains/ and kpis/ beside the layer root, the package's layout contract).
+	 */
 	root: string;
+	/**
+	 * The CONFIG FOLDER — the ONE exported conf-location answer. `conf.yaml` sits
+	 * directly inside it, and it is exactly what `CONFIG_ROOT` names (verbatim
+	 * like every env-given path). The layer's layout stays beside its own root;
+	 * conf seating is this folder's job.
+	 */
+	confRoot: string;
 	/**
 	 * The derived database, passed **explicitly** into `DataIntegration` as
 	 * `structured.databasePath` rather than left to that package's relative
@@ -51,13 +63,19 @@ export interface ResolvedPaths {
 	 */
 	docs?: string;
 	/**
-	 * The tracked skills content root (`src/agents/skills`) — the directory the
-	 * runtime mounts its read-only `FilesystemBackend` over. Derived like the
-	 * database default, NOT env-overridable like the imports are: it is tracked
-	 * repo content, the agents-layer `prompts/` precedent, and an operator
-	 * variable could only name a tree that is not the one committed.
+	 * The tracked skills content root (`src/agents/skills` by default) — since
+	 * the config-folder card's slice 2, ENV-OVERRIDABLE
+	 * (`SKILLS_PATH`): the mounted `data/config/skills` tree is the operator's
+	 * prod answer, and the in-repo tracked tree stays the fallback a fresh
+	 * clone boots from. Derived when unset, like the database default.
 	 */
 	skills: string;
+	/**
+	 * The prompts content root (`PROMPTS_PATH` ?? the tracked
+	 * `src/agents/prompts` fallback) — slice 2's new answer. The binding reads
+	 * it per call; the resolver only NAMES it (no fs, like every answer here).
+	 */
+	prompts: string;
 	/**
 	 * The derived reports directory the agent layer's `write_report` tool
 	 * delivers `.md` reports into (`<base>/reports`). Derived like `skills`,
@@ -110,11 +128,11 @@ function configured(env: NodeJS.ProcessEnv, key: string): string | undefined {
 }
 
 /**
- * Resolve the nine paths, from `env` over `base`.
+ * Resolve the ELEVEN paths, from `env` over `base`.
  *
  * A configured path is taken **verbatim** — not normalized, not `resolve`d against
  * anything. The card's whole policy for a root that does not exist is "no guard:
- * a mistyped path gets a fresh layer, which is visible in the boot log's root
+ * a mistyped path gets a fresh layout, which is visible in the boot log's root
  * line", and rewriting the operator's string would be exactly the rewriting that
  * makes it invisible. The *defaults* are absolute anyway, because `base` defaults
  * to `process.cwd()` and `join` preserves that.
@@ -126,17 +144,26 @@ export function resolvePaths(
 	env: NodeJS.ProcessEnv = process.env,
 	base: string = process.cwd(),
 ): ResolvedPaths {
+	// CONFIG_ROOT names the CONFIG FOLDER (conf.yaml sits directly inside it);
+	// the layer root is DERIVED from it — never hardcoded as `/kpis` inside the
+	// package, never a second env key. `configRoot` stays a LOCAL name (the one
+	// exported conf-location answer is `confRoot`).
+	const configRoot = configured(env, "CONFIG_ROOT") ?? join(base, "config");
 	return {
-		root: configured(env, "CONFIG_ROOT") ?? join(base, "config", "kpis"),
+		confRoot: configRoot,
+		root: join(configRoot, "kpis"),
 		dataFile: configured(env, "DUCKDB_PATH") ?? join(base, "data", "bi.db"),
 		schema: configured(env, "OPS_SCHEMA_PATH"),
 		excel: configured(env, "OPS_EXCEL_PATH"),
 		docs: configured(env, "DOCS_IMPORT_PATH"),
-		// The derived answers with no env key: tracked content (skills), the
-		// reports deliverable default (reports), and the built SPA (staticBuild)
-		// are not operator-variable — the operator's reports override is conf
-		// data composed in `main.ts`.
-		skills: join(base, "src", "agents", "skills"),
+		// The remaining answers: prompts/skills are the agent-content mounts —
+		// env-overridable since slice 2 (the tracked in-repo trees are the
+		// fallbacks, so a fresh clone with neither key set boots unchanged);
+		// the reports/plots deliverable defaults and the built SPA (staticBuild)
+		// are still not operator-variable — the operator's reports override is
+		// conf data composed in `main.ts`.
+		prompts: configured(env, "PROMPTS_PATH") ?? join(base, "src", "agents", "prompts"),
+		skills: configured(env, "SKILLS_PATH") ?? join(base, "src", "agents", "skills"),
 		reports: join(base, "reports"),
 		plots: join(base, "plots"),
 		staticBuild: join(base, "..", "frontend", "build"),

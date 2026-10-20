@@ -43,7 +43,7 @@
  * exactly what disk holds, so the serve at step 11 reads what the run committed.
  */
 
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Config, type ConfDefinition, type ConfigLoader } from "config";
 import {
@@ -229,6 +229,23 @@ function seedFrom(conf: ConfDefinition): { count: number; names?: readonly strin
 }
 
 /**
+ * The loose YAML files sitting DIRECTLY in a directory — the stale-layout
+ * guard's clause (b) evidence. A listing here names the layer-root case only:
+ * the correct layout's derived root holds `domains/`, `kpis/` and the log, and
+ * the config folder's own conf.yaml is read by NAME, never by a listing
+ * (packages/config's reader discipline), so neither conf location is a loose
+ * yaml a correct layout exhibits.
+ */
+function looseYamlFiles(dir: string): string[] {
+	if (!existsSync(dir)) {
+		return [];
+	}
+	return readdirSync(dir)
+		.filter((name) => name.endsWith(".yaml") || name.endsWith(".yml"))
+		.sort();
+}
+
+/**
  * The failure record a generation throw leaves: the log is written even on a
  * throw, which is the accepted cost of a one-bit trigger. A wrong key becomes
  * *permanent* — the next boot reads the log as "a run happened here" and refuses
@@ -367,25 +384,55 @@ export async function boot(
 	registry: ServiceRegistry = servicesModule,
 ): Promise<BootResult> {
 	const root = resolve(options.paths.root);
+	const confRoot = resolve(options.paths.confRoot);
 	// Step 1. The first line names the absolute resolved root. One line,
 	// observability — a mistyped `CONFIG_ROOT` gets a fresh layer, and this is
 	// how that is noticed.
 	console.error(`Metric layer root: ${root}`);
 
 	// Step 2 — the guard, BEFORE the directory is created. `getConf()` reads the
-	// file by name and reports null for a missing one, so a fresh clone with no
-	// `conf.yaml` throws here and no layer root is ever created. An invalid file
-	// throws from the read, and the wrap names the root it was found at.
+	// file in the CONFIG FOLDER (confRoot — CONFIG_ROOT's own meaning since the
+	// config-folder card) by name and reports null for a missing one, so a fresh
+	// clone with no `conf.yaml` throws here and no layer root is ever created. An
+	// invalid file throws from the read, and the wrap names the LOCATION it was
+	// found at — the confRoot, not the layer root.
 	let conf: ConfDefinition | null;
 	try {
 		conf = deps.configLoader.getConf();
 	} catch (error) {
-		throw new Error(`conf.yaml at '${root}' is invalid: ${errorMessage(error)}`);
+		throw new Error(`conf.yaml at '${confRoot}' is invalid: ${errorMessage(error)}`);
 	}
 	if (conf === null) {
 		throw new Error(
-			`conf.yaml is missing at '${root}' — author it with the required llm: section ` +
+			`conf.yaml is missing at '${confRoot}' — author it with the required llm: section ` +
 				"(orchestrator, subagents, kpiGenerator, reportWriter) before the first boot; see docs/CONTEXT.md.",
+		);
+	}
+
+	// Step 2b — the stale-layout migration guard, also BEFORE the directory step.
+	// CONFIG_ROOT now names the CONFIG FOLDER and the layer is DERIVED at
+	// `confRoot/kpis`, so the pre-slice-1 layout (conf.yaml + domains/ + kpis/
+	// directly inside the config folder) reads as a populated wrongly-rooted
+	// layer — and proceeding would cold-start-generate a FULL layer beside the
+	// ignored real one. The guard fires on two collision-free clauses, named; a
+	// fresh install (derived root absent, no stray domains/ in the folder) trips
+	// neither. Deliberately NO "empty" conjunct: in that stale layout the derived
+	// root IS the old kpis/ directory — one path, two roles — so emptiness can
+	// never be load-bearing here.
+	const staleLayout = [
+		existsSync(join(confRoot, "domains"))
+			? `a domains/ directory sits directly inside the config folder '${confRoot}'`
+			: null,
+		looseYamlFiles(root).length > 0
+			? `loose YAML files sit directly inside the derived layer root '${root}'`
+			: null,
+	].filter((clause): clause is string => clause !== null);
+	if (staleLayout.length > 0) {
+		throw new Error(
+			`A pre-slice-1 metric-layer layout was found: ${staleLayout.join("; ")}. ` +
+				`Migrate by hand: the layer (domains/ + kpis/ + generated.log) belongs INSIDE '${root}' ` +
+				"and conf.yaml belongs inside the config folder as written — " +
+				"see docs/stories/config-folder-root-and-agent-assets.md, slice 1.",
 		);
 	}
 	const seed = seedFrom(conf);

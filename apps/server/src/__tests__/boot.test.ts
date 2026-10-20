@@ -68,19 +68,23 @@ function missingRoot(): string {
 	return join(tempDir("boot-"), "config", "kpis");
 }
 
+
 function pathsFor(root: string) {
 	// `skills`, `reports`, `plots` and `staticBuild` are REQUIRED on
 	// ResolvedPaths (all four are derived, not env-taken): boot itself never
 	// reads any of them — main hands `skills` to the agent runtime, composes
 	// `reports`/`plots` through their conf overrides and `staticBuildDir`
 	// through `startServer` — but this literal mirrors the resolver's shape,
-	// so it derives from the same base.
+	// so it derives from the same base. `confRoot` is the config folder the
+	// resolver derives the layer root from — conf sits OUTSIDE the layer root.
 	const base = dirname(dirname(root));
 	return {
 		root,
+		confRoot: dirname(root),
 		dataFile: join(tempDir("boot-db-"), "bi.db"),
 		schema: undefined,
 		excel: undefined,
+		prompts: join(base, "src", "agents", "prompts"),
 		skills: join(base, "src", "agents", "skills"),
 		reports: join(base, "reports"),
 		plots: join(base, "plots"),
@@ -119,10 +123,15 @@ function domainYaml(id: string): string {
  * declaration and not a constant this harness or app invented.
  */
 function writeConf(root: string, count = 6, names?: string[], model = "mimo-v2.5"): void {
-	mkdirSync(root, { recursive: true });
+	// Conf seats in the CONFIG FOLDER (the resolver's confRoot = the layer
+	// root's parent), never inside the layer root itself. mkdir the folder only:
+	// the layer root's absence stays a state boot's step 3 authors — a guard
+	// case's "no directory was created" claim keeps working.
+	const confRoot = dirname(root);
+	mkdirSync(confRoot, { recursive: true });
 	const list = names?.map((name) => `    - ${name}\n`).join("") ?? "";
 	writeFileSync(
-		join(root, "conf.yaml"),
+		join(confRoot, "conf.yaml"),
 		`domains:\n  count: ${count}\n${list.length > 0 ? `  names:\n${list}` : ""}` +
 			"llm:\n" +
 			"  orchestrator:\n    provider: zen\n    model: mimo-v2.5\n" +
@@ -161,7 +170,11 @@ function loadedRoot(): string {
 
 /** A root holding a catalogue and `kpis` KPIs, so the rung-2 skip fires. */
 function populatedRoot(kpis = 1): string {
-	const root = tempDir("boot-pop-");
+	// NESTED like `missingRoot`: the layer root is `<case>/config/kpis`, so the
+	// harness's confRoot (`dirname(root)`) and the migration guard's clause (a)
+	// check land INSIDE this case's own mkdtemp dir — never a shared global
+	// `/tmp` state two concurrent runs could interleave.
+	const root = join(tempDir("boot-pop-"), "config", "kpis");
 	mkdirSync(join(root, "domains"), { recursive: true });
 	writeFileSync(join(root, "domains", "comercial.yaml"), domainYaml("comercial"));
 	mkdirSync(join(root, "kpis"), { recursive: true });
@@ -237,9 +250,13 @@ async function realDataLayer(): Promise<DataLayer> {
 
 async function harness(options: RunOptions): Promise<Harness> {
 	const root = options.root ?? missingRoot();
+	// The harness's conf geometry is the slice-1 REAL one for every case: conf
+	// in the config folder (`dirname(root)`), so the guard messages and the
+	// conf reads are exercised at the confRoot seam, not beside the layer.
+	const confRoot = dirname(root);
 	if (options.confBody !== undefined) {
-		mkdirSync(root, { recursive: true });
-		writeFileSync(join(root, "conf.yaml"), options.confBody);
+		mkdirSync(confRoot, { recursive: true });
+		writeFileSync(join(confRoot, "conf.yaml"), options.confBody);
 	} else if (options.noConf !== true) {
 		writeConf(root, options.seed?.count ?? 6, options.seed?.names, options.generatorModel);
 	}
@@ -255,7 +272,7 @@ async function harness(options: RunOptions): Promise<Harness> {
 	const llm = new ScriptedLLM(options.domains ?? shippedCatalogue, options.kpis ?? VALID_KPI("domain_1"));
 	const deps: BootDeps = {
 		dataLayer: await realDataLayer(),
-		configLoader: new ConfigLoader(root),
+		configLoader: new ConfigLoader(root, confRoot),
 		createLlm: (model: string) => {
 			built.count += 1;
 			models.push(model);
@@ -337,7 +354,9 @@ describe("boot — the guard", () => {
 
 		expect(h.failure).toBeInstanceOf(Error);
 		const message = h.failure?.message ?? "";
-		expect(message).toContain(`conf.yaml is missing at '${root}'`);
+		// The message names the conf LOCATION — the config folder the resolver
+		// derives the layer from, not the layer root itself.
+		expect(message).toContain(`conf.yaml is missing at '${dirname(root)}'`);
 		expect(message).toContain("llm:");
 		expect(message).toContain("orchestrator, subagents, kpiGenerator, reportWriter");
 		// The stated cost, asserted: no directory was created for a boot that could
@@ -354,7 +373,7 @@ describe("boot — the guard", () => {
 
 		expect(h.failure).toBeInstanceOf(Error);
 		const message = h.failure?.message ?? "";
-		expect(message).toContain(`conf.yaml at '${root}' is invalid:`);
+		expect(message).toContain(`conf.yaml at '${dirname(root)}' is invalid:`);
 		// The cause names what is missing, so the authoring fix is one look away.
 		expect(message).toContain("subagents");
 		// Nothing was constructed past the guard, and nothing under the root
@@ -377,7 +396,7 @@ describe("boot — the guard", () => {
 				"  reportWriter:\n    provider: zen\n    model: mimo-v2.5\n",
 		});
 
-		expect(h.failure?.message).toContain(`conf.yaml at '${root}' is invalid:`);
+		expect(h.failure?.message).toContain(`conf.yaml at '${dirname(root)}' is invalid:`);
 		expect(h.failure?.message).toContain('must be "zen"');
 		expect(h.built.count).toBe(0);
 	});
@@ -386,8 +405,88 @@ describe("boot — the guard", () => {
 		const root = missingRoot();
 		const h = await run({ root, noConf: true, forceDomainGen: true });
 
-		expect(h.failure?.message).toContain(`conf.yaml is missing at '${root}'`);
+		expect(h.failure?.message).toContain(`conf.yaml is missing at '${dirname(root)}'`);
 		expect(existsSync(root)).toBe(false);
+	});
+});
+
+describe("boot — the stale-layout migration guard", () => {
+	/**
+	 * CONFIG_ROOT now names the CONFIG FOLDER and the layer is DERIVED at
+	 * `confRoot/kpis`. The pre-slice-1 layout — conf.yaml + domains/ + kpis/
+	 * DIRECTLY inside the config folder — therefore reads as a populated
+	 * wrongly-rooted layer, and a naive proceed would cold-start-generate a
+	 * full layer beside the ignored real one. The guard hard-fails, naming the
+	 * migration, on two collision-free clauses; a fresh install trips neither.
+	 */
+
+	/** A loose KPI yaml, the content an old `kpis/` directory carries. */
+	function kpiYaml(id: string): string {
+		return (
+			`id: ${id}\ndomain: comercial\nname: R\ndescription: d\n` +
+			"sqlQuery: SELECT COUNT(*) AS n FROM orders\noutputFormat: value\nvisualizationType: card\n"
+		);
+	}
+
+	test("the canonical stale layout fires BOTH clauses, naming the migration", async () => {
+		const configRoot = tempDir("boot-stale-");
+		mkdirSync(join(configRoot, "domains"), { recursive: true });
+		writeFileSync(join(configRoot, "domains", "comercial.yaml"), domainYaml("comercial"));
+		// The derived root IS the old kpis/ directory: it exists, holding LOOSE
+		// KPI yaml (the real stale layout, not an empty dir).
+		const root = join(configRoot, "kpis");
+		mkdirSync(root, { recursive: true });
+		writeFileSync(join(root, "revenue_total.yaml"), kpiYaml("revenue_total"));
+
+		const h = await run({ root }); // conf written by the harness at configRoot — the location the new conf read finds
+
+		const message = h.failure?.message ?? "";
+		expect(message).toContain("pre-slice-1 metric-layer layout");
+		expect(message).toContain(`domains/ directory sits directly inside the config folder '${configRoot}'`);
+		expect(message).toContain(`loose YAML files sit directly inside the derived layer root '${root}'`);
+		// The guard fires before any generation or directory creation: nothing
+		// was constructed, and the old layout is untouched.
+		expect(h.built.count).toBe(0);
+	});
+
+	test("clause (a) fires alone: a stray domains/ in the config folder, derived root absent", async () => {
+		const configRoot = tempDir("boot-stale-a-");
+		mkdirSync(join(configRoot, "domains"), { recursive: true });
+		writeFileSync(join(configRoot, "domains", "comercial.yaml"), domainYaml("comercial"));
+		const root = join(configRoot, "kpis"); // ABSENT — the fresh-install shape otherwise
+
+		const h = await run({ root });
+
+		const message = h.failure?.message ?? "";
+		expect(message).toContain(`domains/ directory sits directly inside the config folder '${configRoot}'`);
+		expect(message).not.toContain("loose YAML files");
+		// Fired BEFORE the directory step: the derived root was never created.
+		expect(existsSync(root)).toBe(false);
+	});
+
+	test("clause (b) fires alone: loose yaml directly in the derived root, no stray domains/", async () => {
+		const configRoot = tempDir("boot-stale-b-"); // no domains/ beside the derived root
+		const root = join(configRoot, "kpis");
+		mkdirSync(root, { recursive: true });
+		writeFileSync(join(root, "revenue_total.yaml"), kpiYaml("revenue_total"));
+
+		const h = await run({ root });
+
+		const message = h.failure?.message ?? "";
+		expect(message).toContain(`loose YAML files sit directly inside the derived layer root '${root}'`);
+		expect(message).not.toContain("domains/ directory sits directly");
+		expect(h.built.count).toBe(0);
+	});
+
+	test("a fresh install trips neither clause and boots into the ladder", async () => {
+		// The plain harness shape: the derived root absent, no stray domains/ in
+		// the config folder — the guard is silent and the two-rung ladder runs.
+		const h = await run({});
+
+		expect(h.failure).toBeUndefined();
+		expect(h.result?.stageA).toBe("ran");
+		expect(h.result?.stageB).toBe("ran");
+		expect(h.built.count).toBeGreaterThan(0);
 	});
 });
 
@@ -454,7 +553,7 @@ describe("boot — rung 1 and the shared budget", () => {
 		const { models, root, result } = await run({ generatorModel: "mimo-v2.5-conf", seed: { count: 6 } });
 
 		expect(result?.stageB).toBe("ran");
-		const conf = new ConfigLoader(root).getConf();
+		const conf = new ConfigLoader(root, dirname(root)).getConf();
 		// The declared identity travels from conf.yaml into the factory — boot reads
 		// it, and no in-code constant stands in for one the operator declared.
 		expect(conf?.llm.kpiGenerator.model).toBe("mimo-v2.5-conf");
@@ -714,8 +813,10 @@ describe("boot — --force-domain-gen (the cascade)", () => {
 describe("boot — the committed catalogue", () => {
 	/**
 	 * The tracked catalogue: exactly the six thesis domains, on disk at
-	 * `data/config/kpis` (the layer moved there whole — conf.yaml beside
-	 * domains/ and kpis/), parseable by a fresh `ConfigLoader`. The layer stays
+	 * `data/config/kpis` (the layer moved there whole in the data-root card;
+	 * since the config-folder card, conf.yaml sits in the CONFIG FOLDER above
+	 * it — `data/config/conf.yaml` — not beside domains/ and kpis/),
+	 * parseable by a fresh `ConfigLoader`. The layer stays
 	 * git-tracked under the repo-root `data/` tree, so a fresh clone starts
 	 * from the layer the thesis describes and rung 1 stays a fallback.
 	 */

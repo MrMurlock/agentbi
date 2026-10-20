@@ -26,7 +26,9 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/agentbi?schema=publi
 # verbatim, and a relative one resolves against the process cwd — so these
 # spellings (relative to apps/server) land on the repo-root data/ tree in dev
 # and on the same tree through the prod mount, which is why one file serves both.
-CONFIG_ROOT=../../data/config/kpis
+# CONFIG_ROOT names the CONFIG FOLDER (conf.yaml sits directly inside it); the
+# layer is derived as <CONFIG_ROOT>/kpis.
+CONFIG_ROOT=../../data/config
 DUCKDB_PATH=../../data/duckdb/bi.db
 
 ### OPERATIONAL IMPORT INPUTS ###
@@ -36,6 +38,8 @@ DUCKDB_PATH=../../data/duckdb/bi.db
 OPS_SCHEMA_PATH=../../data/import/schema.sql
 OPS_EXCEL_PATH=../../data/import/ops_db_export.xlsx
 DOCS_IMPORT_PATH=../../data/import/company-context/
+PROMPTS_PATH=../../data/config/prompts
+SKILLS_PATH=../../data/config/skills
 
 ### RAG ###
 CHROMA_HOST=localhost

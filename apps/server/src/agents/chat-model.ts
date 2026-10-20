@@ -65,7 +65,7 @@ function providerMaxTokens(rc: RoleModelConf): { maxTokens: number } | { maxOutp
 export function roleModel(conf: ConfDefinition | null, role: ChatRole): RoleModelConf {
 	if (conf === null) {
 		throw new Error(
-			`conf.yaml is not readable for this layer root, so role '${role}' has no model identity. ` +
+			`conf.yaml is not readable at the config root (the location confRoot names), so role '${role}' has no model identity. ` +
 				"Author it with the required llm: section (orchestrator, subagents, kpiGenerator, reportWriter); " +
 				"see docs/CONTEXT.md.",
 		);

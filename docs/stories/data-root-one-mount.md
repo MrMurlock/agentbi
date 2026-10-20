@@ -183,3 +183,21 @@ volumes:
 - Path keys in compose `environment:` vs `.env-deploy`: the file keeps prod values in one place
   with the same relative spellings as dev. — Decision: `.env-deploy` carries the path block;
   `environment:` keeps only `CHROMA_HOST`/`OLLAMA_BASE_URL`.
+
+---
+
+## POSTSCRIPT (2026-10-19) — conf geometry superseded by `docs/stories/config-folder-root-and-agent-assets.md`
+
+The body above records what THIS card did — including two claims now superseded
+by the NEXT card, kept as written (history):
+
+1. **"conf.yaml beside domains/ and kpis/"** no longer holds: `CONFIG_ROOT`
+   names the CONFIG FOLDER (`../../data/config`), conf.yaml reads at the folder
+   (`data/config/conf.yaml`), and the layer is DERIVED as `<CONFIG_ROOT>/kpis`.
+   A tree still laid out with conf inside the layer root hard-fails at boot,
+   naming the migration (`apps/server/src/boot.ts`'s pre-mkdir guard).
+2. **Agent assets grew their own seams**: `PROMPTS_PATH`/`SKILLS_PATH` mount
+   `data/config/{prompts,skills}` over the tracked in-repo fallbacks — the
+   folder above the layer now carries config + agent assets; the layer's sense
+   of "one self-contained directory" (constraint line) narrows to the layer
+   content only.

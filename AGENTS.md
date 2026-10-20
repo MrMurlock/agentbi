@@ -4,7 +4,7 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 
 ## Structure
 
-- `apps/server` — LangChain/LangGraph/deepagents server whose entry point is the **API server** by default (`bun run start` serves REST + SSE on `PORT` behind `AGENTBI_API_TOKEN` bearer auth — `src/server/`: hono core over `Bun.serve`, sessions/titles REST, one SSE run stream with `: ping` heartbeats, reports/plots serving, SIGINT/SIGTERM graceful stop); `bun run start -- --cli` is the REPL (`--ask` one-shot inherited by it). `src/main.ts` (`bun run start`): resolves the paths, opens the data layer, calls `boot()` (the two-rung ladder), builds the agent runtime from the boot-published instances, and ends in the consumer the argv names — default → `src/server/serve.ts`, `--cli`/`--ask` → `src/agents/repl.ts` — interactive loop, or one `--ask "<question>"` one-shot (stdout carries ONLY what a consumer asked for: one-shot answers, SSE frames — boot's own log lines, `Metric layer root:` / `Serving N KPI(s)`, go to STDERR in every entry mode; exit 0/1). `src/boot.ts` owns the two-rung ladder. The **agent layer** lives under `src/agents/`: `chat-model.ts` (the conf roles → provider map: zen / google / ollama, keys from `.env`), `tools/` (the nine read-only reference-native KPI tools: `list_kpis` (domain-scoped factory), `get_kpi`, `describe_reference`, `read_reference`, `filter_reference`, `aggregate_reference`, `join_reference`, `sample_reference`, `describe_database`; `search_company_context` (rag-s4) and `create_plot` (the SVG plot renderer that writes under the conf `plots:` dir — `data/assets/plots` via the tracked conf) are the tenth and eleventh tools on every domain subagent, and `write_report` (rag-s6, which embeds plots by id) is the redactor's ONLY tool — it exists on no other agent; plus the guarded `nativeSql` seam, registered only under `allowNativeSql: true`), `agent-runtime.ts` (`createAgentRuntime`: deepagents orchestrator + one `SubAgent` per domain + the redactor; the checkpointer is injected — `src/persistence/` composes the ONE pg pool behind Prisma Session rows and langgraph's `PostgresSaver`), `run-stream.ts` + `run-events.ts` (card 2's public streaming face the server consumes), `domain-subagents.ts` (the subagent registry: tools map over `DOMAIN_TOOL_NAMES` through a keyed `toolByName` map that is compile-checked for completeness), `skills/{analysis,reporting}` (**tracked** skill-group tree + `redactor.ts` — the seam below), `prompts/*.md` (**tracked** template files + `prompts-binding.ts`), `repl.ts` (injected io) and `stdio.ts` (readline over stdin/stdout/stderr). The app still owns **composition** of the metric layer: `src/services.ts` (the process-wide instance registry), `src/resolve-paths.ts`, `src/data-access.ts` (`openDataLayer()`), `src/embeddings.ts` (`buildEmbeddingFunction` — below), `src/company-context.ts` (below), `src/import-ops.ts` + `src/scripts/import-ops-data.ts` (its CLI), `src/scripts/import-docs-data.ts` (`db:docs:import`, below), and `src/persistence/` (`openPersistence`: one pool, two consumers — Prisma app data + agent checkpoints).
+- `apps/server` — LangChain/LangGraph/deepagents server whose entry point is the **API server** by default (`bun run start` serves REST + SSE on `PORT` behind `AGENTBI_API_TOKEN` bearer auth — `src/server/`: hono core over `Bun.serve`, sessions/titles REST, one SSE run stream with `: ping` heartbeats, reports/plots serving, SIGINT/SIGTERM graceful stop); `bun run start -- --cli` is the REPL (`--ask` one-shot inherited by it). `src/main.ts` (`bun run start`): resolves the paths, opens the data layer, calls `boot()` (the two-rung ladder), builds the agent runtime from the boot-published instances, and ends in the consumer the argv names — default → `src/server/serve.ts`, `--cli`/`--ask` → `src/agents/repl.ts` — interactive loop, or one `--ask "<question>"` one-shot (stdout carries ONLY what a consumer asked for: one-shot answers, SSE frames — boot's own log lines, `Metric layer root:` / `Serving N KPI(s)`, go to STDERR in every entry mode; exit 0/1). `src/boot.ts` owns the two-rung ladder. The **agent layer** lives under `src/agents/`: `chat-model.ts` (the conf roles → provider map: zen / google / ollama, keys from `.env`), `tools/` (the nine read-only reference-native KPI tools: `list_kpis` (domain-scoped factory), `get_kpi`, `describe_reference`, `read_reference`, `filter_reference`, `aggregate_reference`, `join_reference`, `sample_reference`, `describe_database`; `search_company_context` (rag-s4) and `create_plot` (the SVG plot renderer that writes under the conf `plots:` dir — `data/assets/plots` via the tracked conf) are the tenth and eleventh tools on every domain subagent, and `write_report` (rag-s6, which embeds plots by id) is the redactor's ONLY tool — it exists on no other agent; plus the guarded `nativeSql` seam, registered only under `allowNativeSql: true`), `agent-runtime.ts` (`createAgentRuntime`: deepagents orchestrator + one `SubAgent` per domain + the redactor; the checkpointer is injected — `src/persistence/` composes the ONE pg pool behind Prisma Session rows and langgraph's `PostgresSaver`), `run-stream.ts` + `run-events.ts` (card 2's public streaming face the server consumes), `domain-subagents.ts` (the subagent registry: tools map over `DOMAIN_TOOL_NAMES` through a keyed `toolByName` map that is compile-checked for completeness), `skills/{analysis,reporting,orchestrating}` (**tracked** skill-group tree — analysis→domain subagents, reporting→redactor, orchestrating→the orchestrator; the mounted tree at `data/config/skills` mirrors it, `SKILLS_PATH`-adresseable + `redactor.ts` — the seam below), `prompts/*.md` (**tracked** template files + `prompts-binding.ts`; `PROMPTS_PATH` mounts the `data/config/prompts` copy, per-call, fallback preserved), `repl.ts` (injected io) and `stdio.ts` (readline over stdin/stdout/stderr). The app still owns **composition** of the metric layer: `src/services.ts` (the process-wide instance registry), `src/resolve-paths.ts`, `src/data-access.ts` (`openDataLayer()`), `src/embeddings.ts` (`buildEmbeddingFunction` — below), `src/company-context.ts` (below), `src/import-ops.ts` + `src/scripts/import-ops-data.ts` (its CLI), `src/scripts/import-docs-data.ts` (`db:docs:import`, below), and `src/persistence/` (`openPersistence`: one pool, two consumers — Prisma app data + agent checkpoints).
 - `packages/config` — the metric layer's contract, reader and writer: `ConfigLoader` (`get` / `write` / `writeDomains`), the KPI + domain zod schemas, `conf.yaml`, SQL safety validation, `CONFIG_FORMAT_VERSION`, and the module-level `readConf(root)` reader (`getConf()` delegates to it; conf carries optional `embeddings: { provider, model }`, `reports: { path }` and `run: { slowTimeoutSec }` sections). Consumes nothing.
 - `packages/kpi-generator` — the metric layer's LLM half: data context, proposal prompts, execute-validate probe, retry grounding, the shared `CallBudget`, and the two generators — `generateDomains` (Stage A, the catalogue) and `generateKPIs` (Stage B, the KPIs) — which write through `ConfigLoader`. Consumes `config` + `data-integration` only; its `surface.test.ts` holds that line and **fails any `node:fs` or `js-yaml` import**.
 - `packages/data-integration` — standalone data layer: DuckDB (structured) + ChromaDB (documents), reference-based API. Its surface test holds a closed allowed export list plus **two sanctioned component exports for the server's tool surface**: `bindNamedParameters` (the one named→positional binder) and `assertSelectStatement` (the SELECT guard); internal SQL/id helpers (`quoteIdentifier`, `formatLiteral`, …) stay unexported. See its own `README.md` / `ARCHITECTURE.md`.
@@ -34,12 +34,17 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 
 - **`.env` is ONE file at the repo root**, gitignored (the `apps/server/.env` is a SYMLINK →
   `../../.env` — a one-time dev setup step, never a second real file). Template: the root `.example_env`
-  (LLM keys + `DATABASE_URL`/`POSTGRES_*`, `CHROMA_*`, and the FIVE cwd-relative path keys:
-  `CONFIG_ROOT`, `DUCKDB_PATH`, `OPS_SCHEMA_PATH`, `OPS_EXCEL_PATH`, `DOCS_IMPORT_PATH`). Bun/dotenv load
+  (LLM keys + `DATABASE_URL`/`POSTGRES_*`, `CHROMA_*`, and the SEVEN cwd-relative path keys:
+  `CONFIG_ROOT`, `DUCKDB_PATH`, `OPS_SCHEMA_PATH`, `OPS_EXCEL_PATH`, `DOCS_IMPORT_PATH`,
+  `PROMPTS_PATH`, `SKILLS_PATH`). Bun/dotenv load
   `.env` from the **current working directory** — that is WHY `apps/server/.env` is a symlink and why every
   path key is spelled `../../data/…`: the key file and the values are identical in dev (cwd `apps/server`)
-  and prod (cwd `/app/apps/server`).
-- **The cwd constraint is load-bearing.** All five path keys resolve `../../data` against the process cwd.
+  and prod (cwd `/app/apps/server`). **`CONFIG_ROOT` names the CONFIG FOLDER** (`../../data/config`):
+  conf.yaml reads at it, and the layer is DERIVED as `<CONFIG_ROOT>/kpis`.
+  `PROMPTS_PATH`/`SKILLS_PATH` mount the agent-content trees (`../../data/config/{prompts,skills}`);
+  UNSET, both fall back to the tracked in-repo trees (`src/agents/{prompts,skills}`), so a fresh clone
+  that never populated the mounts still boots.
+- **The cwd constraint is load-bearing.** All seven path keys resolve `../../data` against the process cwd.
   Dev entries run with cwd `apps/server`, prod with `/app/apps/server` — both land on the tree under the
   repo root (`data/`, bind-mounted at `/app/data` in prod). Running an entry from the REPO ROOT resolves
   `../../data` two levels ABOVE the repo — and a cold start there would generate a layer there. Boot logs
@@ -48,6 +53,12 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
   comes from the root `.env`, which sets it to `../../data/duckdb/bi.db`. Run scripts from `apps/server`
   (the documented cwd) or set values explicitly.
 - **Never open `data/duckdb/bi.db` directly to measure anything.** A read-only DuckDB open replays and then checkpoints the WAL, which **rewrites the main file**. Copy the file *and* any `.wal` to `/tmp` first and use absolute paths.
+- **Stale-config migration failure mode** (the config-folder card, slice 1): a pre-reorganization
+  layout — conf.yaml + domains/ + kpis/ DIRECTLY inside the config folder, the derived
+  `<CONFIG_ROOT>/kpis` being the old `kpis/` directory (no subdirs, loose KPI yaml) — hard-fails
+  the boot BEFORE any mkdir or LLM call, naming the clauses that fired and the fix: the layer
+  (domains/ + kpis/ + generated.log) belongs INSIDE the derived root and conf.yaml stays in the
+  config folder. A fresh install (derived root absent, no stray `domains/`) never trips it.
 - Anything that initializes the data layer (server startup, `db:ops:import`) heartbeats ChromaDB on init — run `bun run infra:start` first. The **fact stands** even though `ServiceContext` is gone: it is now `openDataLayer()`, which builds with `strictEngines: true` and opens both engines eagerly. So it also applies to any tool that calls `getDataLayer()`. `openDataLayer` itself only *constructs*; the engines open on first use, so importing the module is free.
 - **Generation needs `OPENCODE_API_KEY`**, for the OpenCode Zen endpoint (`packages/kpi-generator/src/llm.ts`); the model id is a parameter. `GOOGLE_API_KEY` and `LLM_MODEL` are **not** consulted by this path. The key is read from `process.env`, and a missing key **throws by design** rather than falling back. It is read **lazily by `boot`** (`createLlm` runs only inside a generating stage), so a generating-free boot needs no key — and a wrong key is still discovered on a generating `bun run start`, not by `db:ops:import` or `db:docs:import`. **The LLM also runs at query time now:** each `ask()` is an orchestrator model call (conf `llm.orchestrator`) plus per-delegation subagent model calls (conf `llm.subagents`), built by `src/agents/chat-model.ts`, whose provider map reads the role's key **eagerly at runtime construction — after boot** — across THREE roles (orchestrator, subagents, and — since the redactor — `reportWriter`; the header comment in `src/main.ts` states it) and a missing key fails there, naming it (`OPENCODE_API_KEY` for zen, `GOOGLE_API_KEY` for google; ollama needs none).
 - **RAG gotchas (embeddings).** No conf `embeddings:` section → chroma's **default** embedding function downloads ~86 MB of ONNX MiniLM on **first use**. Conf WITH the section → the EF is the conf-named **ollama** transport (`src/embeddings.ts`), so **ollama is needed at query time too**, and the model (`embeddinggemma-2` per `conf.example`) must be **pulled** on the compose ollama first (see that file's operator step). Main threads one EF through the layer at startup, so ingest-time and query-time embeddings share one identity — swapping the model later without re-importing leaves two models in one collection.
@@ -61,9 +72,14 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
 ## KPI config (the metric layer)
 
 - `data/config/kpis/` is a **multi-file directory of files by convention, not by invariant**:
-  `domains/<domain-id>.yaml` and `kpis/<kpi-id>.yaml` (one per file, with a `domain` reference), and
-  **`conf.yaml` sits INSIDE the layer root** beside them (the `data-root-one-mount` card moved it down;
-  `ConfigLoader` reads `join(root,"conf.yaml")` + `join(root,"domains"|"kpis")`).
+  `domains/<domain-id>.yaml` and `kpis/<kpi-id>.yaml` (one per file, with a `domain` reference).
+  **CONFIG_ROOT names the CONFIG FOLDER** (the env value is `../../data/config`) and the layer is
+  DERIVED as `<CONFIG_ROOT>/kpis`; **conf.yaml sits in the CONFIG FOLDER** (`data/config/conf.yaml`,
+  NOT inside the layer — the data-root card's "beside domains/" geometry is superseded by the
+  config-folder card, whose pre-mkdir migration guard hard-fails a stale layout naming the migration
+  and its fix). `ConfigLoader(configPath, confRoot = configPath)` reads conf at `confRoot` and the
+  layer layout at `configPath` — main constructs it once with both roots (readConf's aux callers
+  pass `paths.confRoot`).
   **The domain catalogue is tracked, hand-authored YAML** — `data/config/kpis/domains/*.yaml`
   is in git (the six thesis domains), so a fresh clone boots without generating one, and `boot` never
   deletes the catalogue outside an explicit operator cascade. **The whole layer is tracked since
@@ -135,12 +151,18 @@ Bun + Turborepo monorepo for AgentBI: an AI agent that answers BI questions over
   7-format result formatter by decision: the subagent reads `describe_reference`/`read_reference`
   samples and the orchestrator aggregates prose. `docs/research/server-adoption-blockers.md` §8
   carries the dated postscript pointing here.
-- **The skills seam (`src/agents/skills/{analysis,reporting}`, tracked) and the redactor.** The runtime
+- **The skills seam (`src/agents/skills/{analysis,reporting,orchestrating}`, tracked, mirrored by the
+  `SKILLS_PATH` mount) and the redactor.** The runtime
   mounts a read-only `CompositeBackend` in `virtualMode` over the one skills root (`paths.skills`)
   plus `/reports/` (reads on every agent, writes denied), with
   deny-write — and write-deny also denies delete. Conventions, never deepagents paths in app code:
   `/analysis/` (`bi-analysis`, `data-references`, `decision-support`, `plotting`) on every domain subagent, `/reporting/` (`reporte-ejecutivo`,
-  `reporte-anomalias`, `reporte-bajo-demanda`) on the redactor; the orchestrator gets none. The redactor
+  `reporte-anomalias`, `reporte-bajo-demanda`) on the redactor, and slice 3's `/orchestrating/`
+  (`delegacion`) on the orchestrator itself — `ORCHESTRATOR_SKILL_SOURCES`, set as the top-level
+  deepagents `skills` SOURCES only when the seam is wired; never `deps.skills` (absolute FS path
+  lands outside the virtualMode composite = silently empty block) — and deepagents 1.15.1's
+  top-level mount does NOT inherit into the custom `SubAgent` specs, so the doers' procedures
+  enter no delegate's prompt. The redactor
   (`redactor.ts`) is the runtime's first agent-reachable disk write: `write_report` composes an `.md`
   report into `conf.reports.path` (the tracked conf points it at `../../data/assets/reports`,
   cwd-relative; the fallback default without the section would be `<cwd>/reports`) — the file write lives

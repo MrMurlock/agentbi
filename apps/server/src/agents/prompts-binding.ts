@@ -9,10 +9,31 @@
  * never a hardcoded string re-buried in TS.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DomainDefinition, KPIDefinition } from "config";
 import orchestratorTemplate from "./prompts/orchestrator.md" with { type: "text" };
 import subagentTemplate from "./prompts/subagent.md" with { type: "text" };
 import reportWriterTemplate from "./prompts/report-writer.md" with { type: "text" };
+
+/**
+ * The per-call, UNCACHED mounted read — slice 2 of the config-folder card.
+ *
+ * A `promptsDir` argument means "mount the templates from HERE": the file is
+ * read from the injected path (never derived from `import.meta` — G1's ban —
+ * and never module state, the global-reset ban), ON EVERY CALL, so
+ * static-vs-mounted is provable per call and a half-mounted tree fails loudly
+ * at the read (a silent per-template fallback would mask a mount that lost one
+ * file). Absent argument → the static import serves: the in-repo tracked
+ * templates stay the always-available fallback, which is what keeps a fresh
+ * clone with no `PROMPTS_PATH` on the current shape.
+ */
+function mountOtherwise(promptsDir: string | undefined, file: string, fallback: string): string {
+	if (promptsDir === undefined) {
+		return fallback;
+	}
+	return readFileSync(join(promptsDir, file), "utf-8");
+}
 
 /**
  * The orchestrator's prompt: the template plus the real domain table, one row
@@ -20,11 +41,15 @@ import reportWriterTemplate from "./prompts/report-writer.md" with { type: "text
  * form matches the `SubAgent.name` the task tool selects by, so the model's
  * table IS the routing directory.
  */
-export function orchestratorPrompt(domains: DomainDefinition[]): string {
+export function orchestratorPrompt(domains: DomainDefinition[], promptsDir?: string): string {
 	const table = domains
 		.map((d) => `- domain-${d.id} — ${d.name}: ${d.description} (owns: ${d.responsibility})`)
 		.join("\n");
-	return orchestratorTemplate.replaceAll("{{ domainTable }}", table);
+	return mountOtherwise(
+		promptsDir,
+		"orchestrator.md",
+		orchestratorTemplate,
+	).replaceAll("{{ domainTable }}", table);
 }
 
 /** The digest line an empty-domain subagent gets: its catalogue is not generated yet. */
@@ -41,8 +66,8 @@ export function kpiDigest(kpis: KPIDefinition[]): string {
  * One subagent's prompt: the template plus the domain's real identity and its
  * KPI digest (or the empty-domain line when the catalogue has none yet).
  */
-export function subagentPrompt(domain: DomainDefinition, kpis: KPIDefinition[]): string {
-	return subagentTemplate
+export function subagentPrompt(domain: DomainDefinition, kpis: KPIDefinition[], promptsDir?: string): string {
+	return mountOtherwise(promptsDir, "subagent.md", subagentTemplate)
 		.replaceAll("{{ domainName }}", domain.name)
 		.replaceAll("{{ domainId }}", domain.id)
 		.replaceAll("{{ domainResponsibility }}", domain.responsibility)
@@ -60,6 +85,6 @@ export function subagentPrompt(domain: DomainDefinition, kpis: KPIDefinition[]):
  * load/substitution machinery stays the seam: a token that ever earns a value
  * adds one `replaceAll` line here, nothing else.
  */
-export function reportWriterPrompt(): string {
-	return reportWriterTemplate;
+export function reportWriterPrompt(promptsDir?: string): string {
+	return mountOtherwise(promptsDir, "report-writer.md", reportWriterTemplate);
 }

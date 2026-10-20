@@ -5,10 +5,11 @@
  * data, and no constructed prompt carries an unresolved token.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DomainDefinition, KPIDefinition } from "config";
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { EMPTY_KPI_DIGEST, orchestratorPrompt, reportWriterPrompt, subagentPrompt } from "../prompts-binding";
 
 /** A domain definition, the smallest valid shape. */
@@ -179,5 +180,62 @@ describe("the tracked prompt files", () => {
 		expect(prompt).toContain('You answer BI questions for the domain "Logística" (id: logistica).');
 		// The other three placeholders were still replaced.
 		expect(prompt).not.toContain("{{");
+	});
+});
+
+describe("the mounted prompts override (slice 2)", () => {
+	/**
+	 * The mount: a temp dir holding the THREE templates under a sentinel
+	 * wording. The binding is per-call and uncached, so mounted-vs-static is
+	 * provable in ONE file — and a mid-test rewrite proves no caching step
+	 * ever acquired the choice.
+	 */
+	const tracked = mkdtempSync(join(tmpdir(), "prompts-mount-"));
+	const dirs: string[] = [tracked];
+	writeFileSync(
+		join(tracked, "orchestrator.md"),
+		"ORQUESTADOR MONTADO %TEMPLATE_FILE%: tabla es {{ domainTable }}\n",
+	);
+	writeFileSync(
+		join(tracked, "subagent.md"),
+		"SUBAGENTE MONTADO: {{ domainName }} ({{ domainId }}); disponibles: {{ kpiDigest }}\n",
+	);
+	writeFileSync(join(tracked, "report-writer.md"), "REDACTOR MONTADO\n");
+
+	afterAll(() => {
+		for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("the mount serves its own wording — and substitution (data, never wording) still applies", () => {
+		expect(orchestratorPrompt([comercial, finanzas, logistica], tracked)).toContain("ORQUESTADOR MONTADO");
+		expect(orchestratorPrompt([comercial, finanzas, logistica], tracked)).toContain(
+			"- domain-comercial — Comercial: Dominio Comercial sobre los datos operativos (owns: ¿Cómo se está comportando el negocio comercialmente?)",
+		);
+		expect(orchestratorPrompt([comercial, finanzas, logistica], tracked)).not.toContain("{{ domainTable }}");
+
+		const mountedSubagent = subagentPrompt(comercial, [kpi("revenue_total")], tracked);
+		expect(mountedSubagent).toContain("SUBAGENTE MONTADO");
+		expect(mountedSubagent).toContain(`disponibles: revenue_total — revenue_total KPI`);
+		expect(mountedSubagent).not.toContain("{{");
+
+		expect(reportWriterPrompt(tracked)).toBe("REDACTOR MONTADO\n");
+		// The static templates serve at no other call — the mount is the wording
+		// source now, and no static marker leaks through it.
+		expect(reportWriterPrompt(tracked)).not.toContain("análisis y evaluaciones");
+	});
+
+	test("the read is per-call and uncached: rewriting the mounted file changes the NEXT call", () => {
+		expect(reportWriterPrompt(tracked)).toContain("REDACTOR MONTADO");
+		writeFileSync(join(tracked, "report-writer.md"), "REDACTOR REMONTADO\n");
+		expect(reportWriterPrompt(tracked)).toContain("REDACTOR REMONTADO");
+		expect(reportWriterPrompt(tracked)).not.toContain("REDACTOR MONTADO");
+	});
+
+	test("a per-call read takes the injected path — never import.meta, and absent serves the fallback", () => {
+		// The fallback: no argument → the static tracked templates, byte for byte
+		// (restore-fixed in-repo trees; the same markers the pin above asserts).
+		expect(reportWriterPrompt()).toContain("análisis y evaluaciones ya producidos");
+		expect(subagentPrompt(comercial, [])).toContain('You answer BI questions for the domain "Comercial"');
+		expect(orchestratorPrompt([comercial, finanzas, logistica])).not.toContain("ORQUESTADOR MONTADO");
 	});
 });

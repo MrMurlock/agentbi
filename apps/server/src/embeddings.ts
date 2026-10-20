@@ -10,7 +10,7 @@
  *
  * SLICE 4 does not call this — it inherits the EF `main` already threaded
  * (query-time embedding flows through the engine). SLICE 3's CLI calls it with
- * `readConf(paths.root)` of the SAME conf root (the reader exported from the
+ * `readConf(paths.confRoot)` of the SAME conf location (the reader exported from the
  * `config` barrel), so ingest-time and query-time embeddings come from the
  * same function or search is garbage. One builder, one conf read, one vector
  * identity.

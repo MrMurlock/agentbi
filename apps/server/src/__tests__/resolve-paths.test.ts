@@ -1,7 +1,7 @@
 /**
  * Where things live, and where they are not.
  *
- * The resolver is the app's one statement of nine locations, so its cases are
+ * The resolver is the app's one statement of eleven locations, so its cases are
  * about **locations**: the documented defaults, which variable overrides which
  * answer, and — the half that is easy to get wrong and expensive to discover
  * late — the answers that are deliberately *absent*. `schema` and `excel` are
@@ -28,12 +28,16 @@ const BASE = join(tmpdir(), "agentbi-base");
 
 describe("resolvePaths", () => {
 	test("defaults to config/kpis and data/bi.db under the base", () => {
+		// CONFIG_ROOT names the CONFIG FOLDER; the layer is the `kpis/` subfolder
+		// of it — derived, never hardcoded as `/kpis` inside the package.
 		expect(resolvePaths({}, BASE)).toEqual({
+			confRoot: join(BASE, "config"),
 			root: join(BASE, "config", "kpis"),
 			dataFile: join(BASE, "data", "bi.db"),
 			schema: undefined,
 			excel: undefined,
 			docs: undefined,
+			prompts: join(BASE, "src", "agents", "prompts"),
 			skills: join(BASE, "src", "agents", "skills"),
 			reports: join(BASE, "reports"),
 			plots: join(BASE, "plots"),
@@ -46,9 +50,12 @@ describe("resolvePaths", () => {
 		// resolver's DEFAULTS (env overrides them; the data-root card routes the
 		// operator through the root `.env` — the default itself is deliberately
 		// never changed, and these pins hold it still.
-		const { root, dataFile } = resolvePaths({}, BASE);
+		const { root, dataFile, confRoot } = resolvePaths({}, BASE);
 		expect(root.endsWith("/config/kpis")).toBe(true);
 		expect(dataFile.endsWith("/data/bi.db")).toBe(true);
+		// CONFIG_ROOT's MEANING is the config folder — the conf location is the
+		// folder the layer sits inside.
+		expect(confRoot.endsWith("/config")).toBe(true);
 	});
 
 	test("the import inputs have no app-code default: unset reads as undefined", () => {
@@ -69,7 +76,10 @@ describe("resolvePaths", () => {
 		// caller who configures only the layer root would silently relocate the
 		// database too.
 		const onlyRoot = resolvePaths({ CONFIG_ROOT: "/mnt/layer" }, BASE);
-		expect(onlyRoot.root).toBe("/mnt/layer");
+		// CONFIG_ROOT names the config FOLDER now, so both the derived layer and
+		// the conf-location answer flow from the one value:
+		expect(onlyRoot.confRoot).toBe("/mnt/layer");
+		expect(onlyRoot.root).toBe("/mnt/layer/kpis");
 		expect(onlyRoot.dataFile).toBe(join(BASE, "data", "bi.db"));
 
 		const onlyData = resolvePaths({ DUCKDB_PATH: "/mnt/bi.db" }, BASE);
@@ -105,11 +115,13 @@ describe("resolvePaths", () => {
 				BASE,
 			),
 		).toEqual({
+			confRoot: join(BASE, "config"),
 			root: join(BASE, "config", "kpis"),
 			dataFile: join(BASE, "data", "bi.db"),
 			schema: undefined,
 			excel: undefined,
 			docs: undefined,
+			prompts: join(BASE, "src", "agents", "prompts"),
 			skills: join(BASE, "src", "agents", "skills"),
 			reports: join(BASE, "reports"),
 			plots: join(BASE, "plots"),
@@ -126,6 +138,20 @@ describe("resolvePaths", () => {
 		expect(paths.dataFile).toBe(join(BASE, "data", "bi.db"));
 		expect(paths.schema).toBeUndefined();
 		expect(paths.excel).toBeUndefined();
+	});
+
+	test("PROMPTS_PATH and SKILLS_PATH mount the agent content; defaults are the tracked trees", () => {
+		// slice 2's mounts: the operator's prod answers point the two
+		// agent-content roots at `data/config`, and each wins independently —
+		// setting one must not move the other (the same independence the older
+		// import keys have).
+		const both = resolvePaths({ PROMPTS_PATH: "/mnt/mounted/prompts", SKILLS_PATH: "/mnt/mounted/skills" }, BASE);
+		expect(both.prompts).toBe("/mnt/mounted/prompts");
+		expect(both.skills).toBe("/mnt/mounted/skills");
+		// And the mount of one does not relocate the other, the layer, or the DB.
+		expect(resolvePaths({ PROMPTS_PATH: "/mnt/mounted/prompts" }, BASE).skills).toBe(join(BASE, "src", "agents", "skills"));
+		expect(resolvePaths({ SKILLS_PATH: "/mnt/mounted/skills" }, BASE).prompts).toBe(join(BASE, "src", "agents", "prompts"));
+		expect(resolvePaths({ SKILLS_PATH: "/mnt/mounted/skills" }, BASE).root).toBe(join(BASE, "config", "kpis"));
 	});
 
 	test("the SPA build dir is the ninth derived answer: skills-style join, NOT env-overridable", () => {
@@ -165,6 +191,7 @@ describe("resolvePaths", () => {
 		try {
 			const paths = resolvePaths({}, join(dir, "app"));
 			expect(existsSync(paths.root)).toBe(false);
+			expect(existsSync(paths.confRoot)).toBe(false);
 			expect(existsSync(dirname(paths.dataFile))).toBe(false);
 			// Same discipline for the derived reports and plots answers: the tool
 			// creates the directory on demand at write time — a resolver that
@@ -174,6 +201,11 @@ describe("resolvePaths", () => {
 			// resolver only NAMES it (its absence is static.ts's remedy state).
 			expect(existsSync(paths.reports)).toBe(false);
 			expect(existsSync(paths.plots)).toBe(false);
+			// And the two agent-content roots: the mounts are named, never
+			// created — the tracked fallbacks are booted read-only, and a
+			// resolver that pre-created either would pass the literals above.
+			expect(existsSync(paths.prompts)).toBe(false);
+			expect(existsSync(paths.skills)).toBe(false);
 			expect(existsSync(paths.staticBuild)).toBe(false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
