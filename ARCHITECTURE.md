@@ -10,8 +10,8 @@ el conocimiento profundo del proyecto, en [`docs/PROJECT.md`](docs/PROJECT.md) y
 AgentBI es un agente que responde preguntas de BI sobre datos operacionales: el usuario
 pregunta en lenguaje natural, el orquestador delega en subagentes de dominio que consultan
 la capa métrica con herramientas de solo lectura, y el servidor entrega la respuesta por
-streaming SSE. La capa métrica (KPIs en YAML con SQL validado) se genera una vez en el
-arranque sobre el estado de la base operacional.
+streaming SSE. La capa métrica (KPIs en YAML con SQL validado) se genera una sola vez en el
+arranque cuando hace falta (un clon fresco con la capa rastreada no genera nada).
 
 ```mermaid
 flowchart LR
@@ -47,7 +47,7 @@ Los nombres de los nodos de este diagrama son el vocabulario canónico del proye
 
 ## Flujo de una pregunta (SSE)
 
-Un único stream SSE por pregunta, con `: ping` como latido de corazón. La respuesta parte
+Un único stream SSE por pregunta, con `: ping` como latido. La respuesta parte
 del orquestador; las partes analíticas las hacen los subagentes de dominio con sus
 herramientas; la redacción final, opcional, la hace el redactor.
 
@@ -62,12 +62,12 @@ sequenceDiagram
 
     C->>S: pregunta (POST /api/...)
     S->>S: abre el stream SSE
-    S->>O: run de la pregunta (thread)
+    S->>O: la ejecución (hilo) de la pregunta
     O->>D: delegación al dominio
     D->>T: llamadas de solo lectura (get_kpi, filter_reference, ...)
     T->>D: filas y muestras (sin datos crudos en el contexto del orquestador)
     D->>O: hallazgos
-    O->>R: handoff (opcional, redacción del informe)
+    O->>R: delegación final (opcional, redacción del informe)
     R->>R: write_report (única escritura en disco)
     O->>S: respuesta final
     S->>C: bloques + informe (frames SSE, ": ping" entre eventos)
@@ -83,17 +83,20 @@ frío (capa ausente) o por banderas explícitas (`--force-kpi-gen`, `--force-dom
 flowchart TD
     BOOT["Arranque de src/main.ts"] --> ESTADO{"Estado de la capa<br/>(data/config/kpis/)"}
     ESTADO -->|"dominios y KPIs vacíos (cold start)"| RUNG1["Peldaño 1: catálogo de dominios (Stage A)"]
-    ESTADO -->|"catálogo presente, KPIs ausentes"| RUNG2["Peldaño 2: generación de KPIs (Stage B)"]
+    ESTADO -->|"catálogo presente, KPIs ausentes"| CHECK{"generated.log + cero KPIs<br/>(sin --force-kpi-gen)?"}
     ESTADO -->|"capa poblada"| SIRVE["Sirve"]
-    RUNG1 --> RUNG2
-    RUNG2 --> CHECK{"generated.log + cero KPIs?"}
-    CHECK -->|"sí"| FAIL["Fallo duro: recuperación con --force-kpi-gen o --force-domain-gen"]
-    CHECK -->|"no"| SIRVE
+    RUNG1 --> CHECK
+    CHECK -->|"sí"| FAIL["Fallo del arranque: el error nombra la recuperación"]
+    CHECK -->|"no"| RUNG2["Peldaño 2: generación de KPIs (Stage B)"]
+    RUNG2 -->|"generación fallida"| FAIL
+    RUNG2 -->|"generación cometida"| SIRVE
 ```
 
 Presupuesto compartido: un `CallBudget` de 30 llamadas LLM abarca los dos peldaños. El
-fallo duro ante `generated.log` con cero KPIs existe para que un regenerado roto no sirva
-en silencio una capa vacía: el arranque nombra la recuperación. Detallado en
+chequeo (`generated.log` + cero KPIs) corre antes de Stage B en el camino sin banderas, y
+`--force-kpi-gen` lo salta; un arranque con `generated.log` y cero KPIs falla con un error
+que nombra las recuperaciones (`--force-kpi-gen` o eliminar el log), y una Stage B que
+genera y no comete nada también detiene el arranque. Detallado en
 [ADR-0005](docs/adr/0005-generate-the-layer-once-at-boot.md).
 
 ## Topología de despliegue
@@ -122,7 +125,7 @@ con su SQL de solo lectura). `packages/config` es su contrato y su lector/escrit
 
 - **`ConfigLoader`** con tres verbos: `get()` (escaneo determinista, validación zod +
   chequeo de seguridad SQL, consistencia cruzada entre archivos, memoización),
-  `write(kpis)` (valida una réplica staged del layout completo antes de confirmar) y
+  `write(kpis)` (valida una réplica en preparación del layout completo antes de confirmar) y
   `writeDomains(domains)` (reemplaza el catálogo completo por rename de directorio).
 - `get()` lanza cuando no hay dominios ni KPIs; la app lee ese lanzamiento como señal de
   arranque en frío, y cualquier otro lanzamiento de la capa falla el arranque nombrando la
@@ -162,8 +165,8 @@ monta procedimientos de solo lectura por alcance:
 
 | Guarda | Rol | Notas operativas |
 |---|---|---|
-| DuckDB | Datos estructurados: el motor de la capa de datos referenciada (`packages/data-integration`) | Escritor único: los imports (`db:ops:import`, `db:docs:import`) corren con el servidor parado. |
-| ChromaDB | Búsqueda semántica sobre el contexto de empresa (colección `company-context`) | Abre bajo demanda: Chroma caído **no** es fatal en el arranque; la **primera llamada a una herramienta de datos** falla nombrando `host:port`. La identidad de embeddings es única (transporte ollama del conf, modelo `embeddinggemma`), construida en el arranque para ingestar y consultar. |
+| DuckDB | Datos estructurados: el motor de la capa de datos referenciada (`packages/data-integration`) | Un solo escritor: los imports (`db:ops:import`, `db:docs:import`) corren con el servidor parado. |
+| ChromaDB | Búsqueda semántica sobre el contexto de empresa (colección `company-context`) | Abre bajo demanda: Chroma caído **no** es fatal en el arranque normal (con la capa rastreada en git); la **primera llamada a una herramienta de datos** falla nombrando `host:port`; un arranque generador (`--force-*`) sí necesita ChromaDB. La identidad de embeddings es única (transporte ollama del conf, modelo `embeddinggemma`), construida en el arranque para ingestar y consultar. |
 | Postgres | Sesiones REST + checkpoints de LangGraph (via Prisma) | El arranque no aplica migraciones Prisma: correr `db:migrate:dev` / `db:migrate:prod` ANTES del primer arranque. |
 
 ## Streaming

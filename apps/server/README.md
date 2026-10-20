@@ -14,11 +14,11 @@ entries run the same composition in `src/main.ts`.
 bun install
 bun run infra:start        # postgres + chromadb (+ ollama with an NVIDIA GPU)
 
-# The metric layer — conf.yaml included — ships TRACKED at
-# ../../data/config/kpis/ on a fresh clone; config.example/ is the copy
-# source for NEW installs, and the guard reads the conf before creating
-# anything. The env is ONE root file (required keys: DATABASE_URL for all
-# entries, AGENTBI_API_TOKEN for server mode only):
+# The metric layer ships TRACKED: conf.yaml at ../../data/config/conf.yaml
+# (the CONFIG FOLDER, required for boot) and the derived layer at
+# ../../data/config/kpis/; config.example/ is the copy source for NEW
+# installs, and the guard reads the conf before creating anything. For the
+# full per-entry-mode required-key table see the root README (§Configuración).
 cp ../../.example_env ../../.env && $EDITOR ../../.env
 ln -s ../../.env .env   # one-time dev setup (untracked; the symlink makes
                         # Bun's cwd load in apps/server reach the root file)

@@ -2,7 +2,7 @@
 
 Despliegue same-origin: una imagen con el servidor API + SPA, servida bajo `/`, orquestada por `docker-compose.deploy.yml` (servicios `app`, `postgres`, `chroma`, `ollama`). La `docker-compose.yml` dev queda intacta para infraestructura local: **todo comando compose de este runbook lleva `-f docker-compose.deploy.yml`** — un `docker compose ...` sin el flag apunta silenciosamente a la stack dev.
 
-Las claves de entorno se cubren en la tabla por perfil del [README, §Configuración](../README.md#configuración). El despliegue necesita: `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` (provisionan el servicio postgres), `DATABASE_URL` con host `postgres` (`postgresql://<user>:<password>@postgres:5432/<db>?schema=public`), `AGENTBI_API_TOKEN`, ambas claves LLM (`OPENCODE_API_KEY` + `GOOGLE_API_KEY`), y las claves de rutas cwd-relativas para los imports dentro del contenedor. La compose inyecta ella misma `CHROMA_HOST: chroma` y `OLLAMA_BASE_URL: http://ollama:11434` — no las redefina en `.env-deploy` y no las apunte a la stack dev.
+Las claves de entorno se cubren en la tabla por perfil del [README, §Configuración](../README.md#configuración). El despliegue necesita: `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` (provisionan el servicio postgres), `DATABASE_URL` con host `postgres` (`postgresql://<user>:<password>@postgres:5432/<db>?schema=public`), `AGENTBI_API_TOKEN`, ambas claves LLM (`OPENCODE_API_KEY` + `GOOGLE_API_KEY`), y las claves de rutas cwd-relativas y de configuración del contenedor. La compose inyecta ella misma `CHROMA_HOST: chroma` y `OLLAMA_BASE_URL: http://ollama:11434` — no las redefina en `.env-deploy` y no las apunte a la stack dev.
 
 ## Bootstrap (una vez, en el host de despliegue)
 
@@ -44,7 +44,7 @@ docker compose -f docker-compose.deploy.yml run --rm app \
   /app/apps/server/node_modules/.bin/prisma migrate resolve --applied 20261019030658_init_migration
 ```
 
-Confirme con `migrate status` (init aplicada, sin fila FAILED) — el siguiente `db:migrate:prod` es no-op. Para la Postgres dev del compose `db push` corra el mismo baseline antes del primer `db:migrate:dev` (desde `apps/server`, con `DATABASE_URL` exportado): es no destructivo y los datos dev sobreviven.
+Confirme con `migrate status` (init aplicada, sin fila FAILED) — el siguiente `db:migrate:prod` es no-op. Para la Postgres dev del compose `db push` corra el mismo baseline antes del primer `db:migrate:dev` (desde `apps/server`, con `DATABASE_URL` exportado): no es destructivo y los datos dev sobreviven.
 
 ### Arranque y verificación
 
@@ -58,7 +58,7 @@ Ojo: `/api/health` es una sonda de vida solo-Postgres — un 200 NO prueba que e
 
 ## Imports de datos operativos
 
-DuckDB es single-writer: **la app STOPPED cada vez** (secuencia stop → import → start). Levante postgres y chroma para el heartbeat del arranque de la capa de datos; los archivos de entrada viven bajo `./data/import` y las claves de rutas de `.env-deploy` ya apuntan ahí — sin overrides `-e`.
+DuckDB admite un solo escritor: **la app detenida cada vez** (secuencia stop → import → start). Levante postgres y chroma para el latido del arranque de la capa de datos; los archivos de entrada viven bajo `./data/import` y las claves de rutas de `.env-deploy` ya apuntan ahí — sin overrides `-e`.
 
 ```bash
 docker compose -f docker-compose.deploy.yml stop app
@@ -73,20 +73,20 @@ docker compose -f docker-compose.deploy.yml run --rm -T app bun --filter=server 
 docker compose -f docker-compose.deploy.yml up -d app
 ```
 
-Un re-run del import de docs es la recuperación estándar: cada fuente se reemplaza por completo (`replaceSource: true`), así que editar un archivo no deja chunks stale.
+Un re-run del import de docs es la recuperación estándar: cada fuente se reemplaza por completo (`replaceSource: true`), así que editar un archivo no deja fragmentos obsoletos.
 
 ## Regeneración de la capa métrica
 
-Stop de la app primero (DuckDB + Postgres single-writer). Prerrequisito: el set COMPLETO de claves por rol de conf en `.env-deploy` (`OPENCODE_API_KEY` + `GOOGLE_API_KEY` — el arranque construye los modelos de todos los roles antes de ramificar por entrada).
+Stop de la app primero (DuckDB y Postgres con un solo escritor). Prerrequisito: el set COMPLETO de claves por rol de conf en `.env-deploy` (`OPENCODE_API_KEY` + `GOOGLE_API_KEY` — el arranque construye los modelos de todos los roles antes de ramificar por entrada).
 
 ```bash
 docker compose -f docker-compose.deploy.yml stop app
 docker compose -f docker-compose.deploy.yml run --rm -T app bun run start -- --force-kpi-gen --cli < /dev/null
-# (`--force-domain-gen` es el cascade completo, misma forma one-shot)
+# (`--force-domain-gen` es la cascada completa, misma forma one-shot)
 docker compose -f docker-compose.deploy.yml up -d app
 ```
 
-La forma one-shot exitosa: comando self-terminating — el `-T` desactiva el pseudo-TTY de compose y el `< /dev/null` le da al REPL reader un EOF inmediato → exit 0 — reproduce el proceso una y otra vez; sin ambos, el contenedor queda colgando en el REPL. Las líneas de stderr del one-shot son el acto de regen observable.
+La forma one-shot exitosa: comando que termina automáticamente — el `-T` desactiva el pseudo-TTY de compose y el `< /dev/null` le da al REPL reader un EOF inmediato → exit 0 — reproduce el proceso una y otra vez; sin ambos, el contenedor queda colgando en el REPL. Las líneas de stderr del one-shot son el acto de regeneración observable.
 
 Una regen fallida es sticky (`generated.log` a la par de una capa vacía = fallo duro del arranque nombrando la recuperación): `--force-kpi-gen` la cubre con rerun.
 

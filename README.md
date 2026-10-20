@@ -6,7 +6,7 @@ API; un orquestador delega en subagentes de dominio que consultan una capa métr
 con herramientas de solo lectura, y la respuesta llega por streaming SSE. La entrada
 predeterminada es el **servidor API** (`apps/server`, REST + SSE sobre hono, con
 autenticación bearer `AGENTBI_API_TOKEN`); la SPA se sirve same-origin bajo `/`. Los
-reportes, cuando se piden, los compone un subagente redactor con el tool `write_report`.
+reportes, cuando se piden, los compone un subagente redactor con la herramienta `write_report`.
 
 ## Características
 
@@ -48,7 +48,7 @@ Nombres de nodos = vocabulario canónico del proyecto. El diagrama completo (inc
 - **Bun 1.3.x** (`packageManager: bun@1.3.10`; nunca npm/pnpm).
 - **Docker + compose** para la infraestructura local (Postgres, ChromaDB, ollama).
 - **ollama con GPU NVIDIA** para el compose de desarrollo (los embeddings usan el
-  transporte ollama del conf; el modelo va en la sección §Datos).
+  transporte ollama del conf; el modelo va en la sección §Configuración).
 
 ## Instalación
 
@@ -57,7 +57,7 @@ bun install
 ```
 
 El `.env` es **un único archivo** en la raíz; `apps/server/.env` es un **symlink** a él y
-NO está en git — el paso es load-bearing: sin el symlink, Bun no carga `.env` desde el
+NO está en git — el paso es obligatorio: sin el symlink, Bun no carga `.env` desde el
 cwd `apps/server` y el arranque en modo servidor falla primero nombrando
 `AGENTBI_API_TOKEN`:
 
@@ -72,7 +72,8 @@ aplica migraciones Prisma):
 
 ```bash
 bun run infra:start
-bun run db:migrate:prod    # en lugar de eso, db:migrate:dev contra el dev compose si es tu flujo dev
+bun run db:migrate:prod    # en lugar de eso, db:migrate:dev contra el dev compose si ese es su flujo habitual de desarrollo
+ollama pull embeddinggemma # modelo de embeddings del conf tracked; solo la primera vez
 ```
 
 ## Configuración
@@ -124,7 +125,7 @@ bun run db:docs:import    # docs de contexto de empresa → Chroma (colección c
 ```
 
 **Un solo escritor**: parar el servidor antes de importar (DuckDB). Los imports también
-hacen heartbeat a ChromaDB — con la infraestructura levantada.
+envían el latido a ChromaDB — con la infraestructura levantada.
 
 La capa métrica está **en git** (`data/config/kpis/`): un clon fresco
 arranca SIN generar. Regeneración solo por banderas de
@@ -150,9 +151,9 @@ REST/SSE están en [ARCHITECTURE.md](ARCHITECTURE.md).
 ## Pruebas
 
 ```bash
-bun run test                     # los 4 paquetes del workspace (config, data-integration, kpi-generator, server)
+bun run test                     # los 5 paquetes del workspace (config, data-integration, kpi-generator, frontend, server)
 bun --filter=<pkg> run test      # un paquete (SIEMPRE con `run`); `bun --filter=<pkg> test` barre TODO el workspace
-bun run check-types              # typecheck es verde en los cuatro paquetes
+bun run check-types              # typecheck es verde en los cinco paquetes
 ```
 
 Sin linter (`bun run lint` es un no-op: ningún paquete lo define) y sin CI; la ronda de
@@ -189,11 +190,12 @@ está en [`manual/DEPLOY.md`](manual/DEPLOY.md).
 ## Limitaciones conocidas
 
 - Sin linter, sin formateo verificado, sin CI.
-- `/api/health` es un probe de vida solo de Postgres (sin token; 200 NO prueba que el
+- `/api/health` es una sonda de vida solo de Postgres (sin token; 200 NO prueba que el
   esquema esté migrado — lo prueba el REST de sesiones).
-- ChromaDB caído NO rompe el arranque: la primera llamada a una herramienta de datos
-  falla nombrando `host:port`.
-- Escritor único: los imports corren con el servidor parado (DuckDB); la salud de
+- ChromaDB caído NO rompe el arranque normal (con la capa rastreada en git): la primera
+  llamada a una herramienta de datos falla nombrando `host:port`; un arranque generador
+  (`--force-*` / arranque en frío) sí necesita ChromaDB y falla si está caído.
+- Un solo escritor: los imports corren con el servidor parado (DuckDB); la salud de
   Postgres degradada tras una caída se recupera reiniciando también el contenedor app.
 - La generación de la capa consume llamadas LLM de pago (un presupuesto de 30 abarca
   ambos peldaños).
