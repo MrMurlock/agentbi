@@ -153,7 +153,8 @@ REST/SSE están en [ARCHITECTURE.md](ARCHITECTURE.md).
 ```bash
 bun run test                     # los 5 paquetes del workspace (config, data-integration, kpi-generator, frontend, server)
 bun --filter=<pkg> run test      # un paquete (SIEMPRE con `run`); `bun --filter=<pkg> test` barre TODO el workspace
-bun run check-types              # typecheck es verde en los cinco paquetes
+bun run check-types              # typecheck es verde en los cuatro paquetes (config, data-integration, kpi-generator, server)
+bun --filter=frontend run check  # el gate del frontend es svelte-check (sin script check-types)
 ```
 
 Sin linter (`bun run lint` es un no-op: ningún paquete lo define) y sin CI; la ronda de
@@ -192,7 +193,7 @@ está en [`manual/DEPLOY.md`](manual/DEPLOY.md).
 - Sin linter, sin formateo verificado, sin CI.
 - `/api/health` es una sonda de vida solo de Postgres (sin token; 200 NO prueba que el
   esquema esté migrado — lo prueba el REST de sesiones).
-- ChromaDB caído NO rompe el arranque normal (con la capa rastreada en git): la primera
+- ChromaDB caído NO rompe el arranque normal (con la capa versionada en git): la primera
   llamada a una herramienta de datos falla nombrando `host:port`; un arranque generador
   (`--force-*` / arranque en frío) sí necesita ChromaDB y falla si está caído.
 - Un solo escritor: los imports corren con el servidor parado (DuckDB); la salud de

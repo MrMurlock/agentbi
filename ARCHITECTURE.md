@@ -11,7 +11,7 @@ AgentBI es un agente que responde preguntas de BI sobre datos operacionales: el 
 pregunta en lenguaje natural, el orquestador delega en subagentes de dominio que consultan
 la capa métrica con herramientas de solo lectura, y el servidor entrega la respuesta por
 streaming SSE. La capa métrica (KPIs en YAML con SQL validado) se genera una sola vez en el
-arranque cuando hace falta (un clon fresco con la capa rastreada no genera nada).
+arranque cuando hace falta (un clon fresco con la capa versionada en git no genera nada).
 
 ```mermaid
 flowchart LR
@@ -83,20 +83,21 @@ frío (capa ausente) o por banderas explícitas (`--force-kpi-gen`, `--force-dom
 flowchart TD
     BOOT["Arranque de src/main.ts"] --> ESTADO{"Estado de la capa<br/>(data/config/kpis/)"}
     ESTADO -->|"dominios y KPIs vacíos (cold start)"| RUNG1["Peldaño 1: catálogo de dominios (Stage A)"]
-    ESTADO -->|"catálogo presente, KPIs ausentes"| CHECK{"generated.log + cero KPIs<br/>(sin --force-kpi-gen)?"}
+    ESTADO -->|"catálogo presente, KPIs ausentes"| CHECK{"generated.log + cero KPIs<br/>(sin --force-kpi-gen NI cascada)?"}
     ESTADO -->|"capa poblada"| SIRVE["Sirve"]
+    ESTADO -.->|"los flags de fuerza saltan la lectura"| RUNG2["Peldaño 2: generación de KPIs (Stage B)"]
     RUNG1 --> CHECK
     CHECK -->|"sí"| FAIL["Fallo del arranque: el error nombra la recuperación"]
     CHECK -->|"no"| RUNG2["Peldaño 2: generación de KPIs (Stage B)"]
     RUNG2 -->|"generación fallida"| FAIL
-    RUNG2 -->|"generación cometida"| SIRVE
+    RUNG2 -->|"Stage B confirmada"| SIRVE
 ```
 
 Presupuesto compartido: un `CallBudget` de 30 llamadas LLM abarca los dos peldaños. El
-chequeo (`generated.log` + cero KPIs) corre antes de Stage B en el camino sin banderas, y
-`--force-kpi-gen` lo salta; un arranque con `generated.log` y cero KPIs falla con un error
-que nombra las recuperaciones (`--force-kpi-gen` o eliminar el log), y una Stage B que
-genera y no comete nada también detiene el arranque. Detallado en
+chequeo (`generated.log` + cero KPIs) corre antes de Stage B solo en el camino sin
+banderas — `--force-kpi-gen` y la cascada lo saltan; un arranque con `generated.log` y
+cero KPIs falla con un error que nombra las recuperaciones (`--force-kpi-gen` o eliminar
+el log), y una Stage B que falla detiene el arranque igualmente. Detallado en
 [ADR-0005](docs/adr/0005-generate-the-layer-once-at-boot.md).
 
 ## Topología de despliegue
@@ -166,7 +167,7 @@ monta procedimientos de solo lectura por alcance:
 | Guarda | Rol | Notas operativas |
 |---|---|---|
 | DuckDB | Datos estructurados: el motor de la capa de datos referenciada (`packages/data-integration`) | Un solo escritor: los imports (`db:ops:import`, `db:docs:import`) corren con el servidor parado. |
-| ChromaDB | Búsqueda semántica sobre el contexto de empresa (colección `company-context`) | Abre bajo demanda: Chroma caído **no** es fatal en el arranque normal (con la capa rastreada en git); la **primera llamada a una herramienta de datos** falla nombrando `host:port`; un arranque generador (`--force-*`) sí necesita ChromaDB. La identidad de embeddings es única (transporte ollama del conf, modelo `embeddinggemma`), construida en el arranque para ingestar y consultar. |
+| ChromaDB | Búsqueda semántica sobre el contexto de empresa (colección `company-context`) | Abre bajo demanda: Chroma caído **no** es fatal en el arranque normal (con la capa versionada en git); la **primera llamada a una herramienta de datos** falla nombrando `host:port`; un arranque generador (`--force-*`) sí necesita ChromaDB. La identidad de embeddings es única (transporte ollama del conf, modelo `embeddinggemma`), construida en el arranque para ingestar y consultar. |
 | Postgres | Sesiones REST + checkpoints de LangGraph (via Prisma) | El arranque no aplica migraciones Prisma: correr `db:migrate:dev` / `db:migrate:prod` ANTES del primer arranque. |
 
 ## Streaming

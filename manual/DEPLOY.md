@@ -73,11 +73,11 @@ docker compose -f docker-compose.deploy.yml run --rm -T app bun --filter=server 
 docker compose -f docker-compose.deploy.yml up -d app
 ```
 
-Un re-run del import de docs es la recuperación estándar: cada fuente se reemplaza por completo (`replaceSource: true`), así que editar un archivo no deja fragmentos obsoletos.
+Una repetición del import de docs es la recuperación estándar: cada fuente se reemplaza por completo (`replaceSource: true`), así que editar un archivo no deja fragmentos obsoletos.
 
 ## Regeneración de la capa métrica
 
-Stop de la app primero (DuckDB y Postgres con un solo escritor). Prerrequisito: el set COMPLETO de claves por rol de conf en `.env-deploy` (`OPENCODE_API_KEY` + `GOOGLE_API_KEY` — el arranque construye los modelos de todos los roles antes de ramificar por entrada).
+Detenga la app primero (DuckDB y Postgres con un solo escritor). Prerrequisito: el conjunto COMPLETO de claves por rol de conf en `.env-deploy` (`OPENCODE_API_KEY` + `GOOGLE_API_KEY` — el arranque construye los modelos de todos los roles antes de ramificar por entrada).
 
 ```bash
 docker compose -f docker-compose.deploy.yml stop app
@@ -88,7 +88,7 @@ docker compose -f docker-compose.deploy.yml up -d app
 
 La forma one-shot exitosa: comando que termina automáticamente — el `-T` desactiva el pseudo-TTY de compose y el `< /dev/null` le da al REPL reader un EOF inmediato → exit 0 — reproduce el proceso una y otra vez; sin ambos, el contenedor queda colgando en el REPL. Las líneas de stderr del one-shot son el acto de regeneración observable.
 
-Una regen fallida es sticky (`generated.log` a la par de una capa vacía = fallo duro del arranque nombrando la recuperación): `--force-kpi-gen` la cubre con rerun.
+Una regeneración fallida deja el estado marcado (`generated.log` a la par de una capa vacía = fallo duro del arranque nombrando la recuperación): `--force-kpi-gen` la cubre repitiendo la regeneración.
 
 ## Degradación por caída de Postgres
 
